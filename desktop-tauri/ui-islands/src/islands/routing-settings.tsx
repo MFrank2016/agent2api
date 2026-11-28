@@ -494,7 +494,7 @@ export function ProviderRoutingDialog({
                 host().wbSettingsPanel?.showCategory("security");
               }}
             >
-              {t("指纹脱敏")}
+              {t("关键词替换")}
             </Button>
           </div>
         </DialogBody>

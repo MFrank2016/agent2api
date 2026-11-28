@@ -105,8 +105,10 @@ pub mod growth_scheduler;
 pub mod import_ccswitch;
 pub mod key_scope;
 pub mod key_quota;
+pub mod key_usage;
 pub mod legacy_api_key;
 pub mod limiter;
+pub mod local_direct;
 pub mod login;
 /// 出站可逆脱敏（请求换占位符、回复还原）：规则 + 按请求隔离的映射会话。
 /// 与 `sanitize` 的区别见模块头。
@@ -126,6 +128,8 @@ pub mod panel_oauth;
 /// 与 `providers` 的分工：`providers` 仍是网关对「一家上游」的抽象
 /// （`ProviderAdapter`），本模块提供它的远程实现 `RpcAdapter`。
 pub mod plugin_host;
+pub mod privacy;
+pub mod task_plugins;
 pub mod prompt;
 pub mod protocol;
 /// 每 provider 的行为开关（`providerOptions` 配置键）：覆盖全局同名开关，

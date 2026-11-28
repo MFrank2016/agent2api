@@ -78,6 +78,7 @@ use serde_json::{json, Map, Value};
 
 use crate::server::config;
 use crate::server::core::crypto::{self, SecretScope};
+use crate::server::core::key_usage::KeyUsageLimit;
 use crate::server::logging;
 
 /// 现役形态：`apiKeys` 数组（本模块的读写主体）
@@ -236,6 +237,8 @@ pub struct ApiKeyEntry {
     /// 语义是**叠加约束**：每条都要满足（日限额 + 月限额同时生效），
     /// 不是「取最宽的一条」。
     pub quota_rules: Vec<KeyQuotaRule>,
+    /// 上游用量限制（Token / 请求数，日/周/月/累计）；与上面三条配额并存，`None` = 不限制
+    pub usage_limit: Option<KeyUsageLimit>,
     /// 这条记录的 `key` **解不开**（密钥文件被删/被换），处于降级态。
     ///
     /// 为 true 时 `key` 里放的是**原样的密文信封**（不是明文）：
@@ -475,6 +478,7 @@ impl ApiKeyEntry {
             quota_reset: quota_reset_from(value.get("quotaReset")),
             // 规则列表：旧记录没有这个键 → 空 → 读侧回落到上面那条旧配额
             quota_rules: quota_rules_from(value.get("quotaRules")),
+            usage_limit: KeyUsageLimit::from_value(value.get("usageLimit")),
             key_unreadable,
         })
     }
@@ -515,6 +519,7 @@ impl ApiKeyEntry {
             "quotaReset": self.quota_reset.to_json(),
             // 恒写：规则为空也要显式是 []（旧字段回落见 `quota_rules_from`）
             "quotaRules": quota_rules_value(&self.quota_rules),
+            "usageLimit": self.usage_limit.as_ref().map(KeyUsageLimit::to_value).unwrap_or(Value::Null),
         }))
     }
 
@@ -539,6 +544,7 @@ impl ApiKeyEntry {
             },
             "quotaReset": self.quota_reset.to_json(),
             "quotaRules": quota_rules_value(&self.quota_rules),
+            "usageLimit": self.usage_limit.as_ref().map(KeyUsageLimit::to_value).unwrap_or(Value::Null),
         })
     }
 }
@@ -647,6 +653,7 @@ fn legacy_entry_from_str(stored: &str) -> Option<ApiKeyEntry> {
         quota_tokens: None,
         quota_reset: QuotaReset::Daily,
         quota_rules: Vec::new(),
+        usage_limit: None,
         key_unreadable,
     })
 }
@@ -894,6 +901,7 @@ pub fn add(
     allowed_providers: Vec<String>,
     allowed_models: Vec<String>,
     quota: QuotaSpec,
+    usage_limit: Option<KeyUsageLimit>,
 ) -> Result<ApiKeyEntry, String> {
     let mut entries = list();
     let key = match key.map(str::trim).filter(|k| !k.is_empty()) {
@@ -922,6 +930,7 @@ pub fn add(
         quota_reset: quota.reset,
         // 规则条数的上限由写侧（`keys_api`）挡 400；这里是最后一道截断
         quota_rules: quota.rules.into_iter().take(MAX_QUOTA_RULES).collect(),
+        usage_limit: usage_limit.filter(KeyUsageLimit::is_active),
         // 刚生成的 Key 当然是明文可读的，与降级态无关
         key_unreadable: false,
     };
@@ -950,6 +959,7 @@ pub fn update(
     allowed_providers: Option<Vec<String>>,
     allowed_models: Option<Vec<String>>,
     quota: QuotaPatch,
+    usage_limit: Option<Option<KeyUsageLimit>>,
 ) -> Result<ApiKeyEntry, String> {
     let mut entries = list();
     let Some(entry) = entries.iter_mut().find(|entry| entry.id == id) else {
@@ -976,6 +986,9 @@ pub fn update(
     if let Some(rules) = quota.rules {
         // `Some(vec![])` = 清空规则 → 读侧回落到旧的单条配额（见 `quota_rules`）
         entry.quota_rules = rules.into_iter().take(MAX_QUOTA_RULES).collect();
+    }
+    if let Some(limit) = usage_limit {
+        entry.usage_limit = limit.filter(KeyUsageLimit::is_active);
     }
     let updated = entry.clone();
     save(&entries)?;

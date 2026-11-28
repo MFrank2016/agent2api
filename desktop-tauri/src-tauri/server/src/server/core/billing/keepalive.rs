@@ -19,7 +19,7 @@
 //! 用户在输入框里写的多半是「逗号/空格分隔的一行」，api 层拆好数组再进来，
 //! 这里做最后一道净化。
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use crate::server::config;
 use crate::server::core::account_store::AccountStore;
@@ -107,13 +107,20 @@ pub fn models() -> Vec<String> {
 /// 而界面上那句提示又只在保存后才出现。现在缺省落到 [`first_key_id`]：
 /// 有可用 Key 就直接用它，用户之后想换再换。显式传 `null` 仍表示「不选」，
 /// 那是用户清空下拉的动作，必须尊重。
-pub fn set_models(list: &[String], api_key_id: Option<Option<String>>) -> Result<Vec<String>, String> {
+pub fn set_models(
+    list: &[String],
+    api_key_id: Option<Option<String>>,
+) -> Result<Vec<String>, String> {
     let selected = api_key_id.unwrap_or_else(|| binding_id().or_else(first_key_id));
     if let Some(id) = selected.as_deref() {
         access_for_id(id).map_err(|error| error.message)?;
     }
     let picked = normalize(list);
-    let value: Vec<String> = if picked.is_empty() { default_models() } else { picked };
+    let value: Vec<String> = if picked.is_empty() {
+        default_models()
+    } else {
+        picked
+    };
     config::try_update_raw_field(
         CONFIG_KEY,
         |current| {
@@ -159,7 +166,12 @@ pub fn effective_key_id() -> Option<String> {
     binding_id().or_else(first_key_id)
 }
 
-fn access_for_entry(entry: crate::server::core::api_keys::ApiKeyEntry) -> (crate::server::core::key_scope::KeyScope, crate::server::request_stats::ApiKeyIdentity) {
+fn access_for_entry(
+    entry: crate::server::core::api_keys::ApiKeyEntry,
+) -> (
+    crate::server::core::key_scope::KeyScope,
+    crate::server::request_stats::ApiKeyIdentity,
+) {
     use crate::server::core::key_scope::KeyScope;
     use crate::server::request_stats::ApiKeyIdentity;
     let scope = KeyScope::from_entry(&entry);
@@ -171,15 +183,30 @@ fn access_for_entry(entry: crate::server::core::api_keys::ApiKeyEntry) -> (crate
     (scope, identity)
 }
 
-fn access_for_id(id: &str) -> Result<(crate::server::core::key_scope::KeyScope, crate::server::request_stats::ApiKeyIdentity), crate::server::errors::GatewayError> {
+fn access_for_id(
+    id: &str,
+) -> Result<
+    (
+        crate::server::core::key_scope::KeyScope,
+        crate::server::request_stats::ApiKeyIdentity,
+    ),
+    crate::server::errors::GatewayError,
+> {
     use crate::server::core::{api_keys, key_scope::KeyScope};
     use crate::server::errors::GatewayError;
     use crate::server::request_stats::ApiKeyIdentity;
     if id == "env" && config::parse::env_api_key_value().is_some() {
-        return Ok((KeyScope::default(), ApiKeyIdentity { source: "env".to_string(), ..Default::default() }));
+        return Ok((
+            KeyScope::default(),
+            ApiKeyIdentity {
+                source: "env".to_string(),
+                ..Default::default()
+            },
+        ));
     }
-    let entry = api_keys::usable_by_id(id)
-        .ok_or_else(|| GatewayError::with_status(401, "保活 API Key 已停用、删除或不可用，请重新选择"))?;
+    let entry = api_keys::usable_by_id(id).ok_or_else(|| {
+        GatewayError::with_status(401, "保活 API Key 已停用、删除或不可用，请重新选择")
+    })?;
     Ok(access_for_entry(entry))
 }
 
@@ -189,7 +216,10 @@ fn validate_scope(
 ) -> Result<(), crate::server::errors::GatewayError> {
     use crate::server::errors::GatewayError;
     if !scope.allows_provider("workbuddy-intl") {
-        return Err(GatewayError::with_status(403, "保活 API Key 不允许 WorkBuddy 国际版"));
+        return Err(GatewayError::with_status(
+            403,
+            "保活 API Key 不允许 WorkBuddy 国际版",
+        ));
     }
     if models.is_empty() {
         let message = if scope.restricts_models() {
@@ -200,32 +230,60 @@ fn validate_scope(
         return Err(GatewayError::with_status(403, message));
     }
     if models.iter().any(|model| !scope.allows_model(model)) {
-        return Err(GatewayError::with_status(403, "保活模型链包含所选 API Key 未授权的模型"));
+        return Err(GatewayError::with_status(
+            403,
+            "保活模型链包含所选 API Key 未授权的模型",
+        ));
     }
     Ok(())
 }
 
-pub fn authorized_models() -> Result<(Vec<String>, crate::server::request_stats::ApiKeyIdentity), crate::server::errors::GatewayError> {
+pub fn authorized_models() -> Result<
+    (Vec<String>, crate::server::request_stats::ApiKeyIdentity),
+    crate::server::errors::GatewayError,
+> {
     use crate::server::errors::GatewayError;
-    let (models, bound_id) = config::with_raw(|raw| (models_from_raw(raw), binding_id_from_raw(raw)))
-        .unwrap_or_else(|| (default_models(), None));
-    let id = bound_id.or_else(first_key_id).ok_or_else(|| GatewayError::with_status(401, "日活保活会调用模型，请先在「网关 Key」页创建一把 Key（或设置环境变量 Key）"))?;
+    let (models, bound_id) =
+        config::with_raw(|raw| (models_from_raw(raw), binding_id_from_raw(raw)))
+            .unwrap_or_else(|| (default_models(), None));
+    let id = bound_id.or_else(first_key_id).ok_or_else(|| {
+        GatewayError::with_status(
+            401,
+            "日活保活会调用模型，请先在「网关 Key」页创建一把 Key（或设置环境变量 Key）",
+        )
+    })?;
     let (scope, identity) = access_for_id(&id)?;
     validate_scope(&models, &scope)?;
+    if let Some(limit) = scope.usage_limit() {
+        let _lease = crate::server::core::key_usage::check_and_reserve(
+            scope.key_id(),
+            scope.key_name(),
+            limit,
+        )?;
+    }
     Ok((models, identity))
 }
 
-static REQUEST_STATS: std::sync::OnceLock<std::sync::Arc<crate::server::request_stats::RequestStats>> = std::sync::OnceLock::new();
+static REQUEST_STATS: std::sync::OnceLock<
+    std::sync::Arc<crate::server::request_stats::RequestStats>,
+> = std::sync::OnceLock::new();
 
 pub fn install_stats(stats: std::sync::Arc<crate::server::request_stats::RequestStats>) {
     let _ = REQUEST_STATS.set(stats);
 }
 
 pub(crate) fn account_name(store: &AccountStore, account_id: &str) -> String {
-    store.route_account(account_id)
+    store
+        .route_account(account_id)
         .filter(|account| account.get("provider").and_then(Value::as_str) == Some("workbuddy-intl"))
-        .and_then(|account| account.get("displayName").and_then(Value::as_str)
-            .map(str::trim).filter(|name| !name.is_empty()).map(str::to_string))
+        .and_then(|account| {
+            account
+                .get("displayName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| account_id.to_string())
 }
 
@@ -237,19 +295,38 @@ pub(crate) fn normalize_request_display(store: &AccountStore, value: &mut Value)
         return;
     }
     if value.get("client").and_then(Value::as_str) != Some("checkin_keepalive")
-        || value.get("provider").and_then(Value::as_str) != Some("workbuddy-intl") {
+        || value.get("provider").and_then(Value::as_str) != Some("workbuddy-intl")
+    {
         return;
     }
-    let Some(entry) = value.as_object_mut() else { return };
+    let Some(entry) = value.as_object_mut() else {
+        return;
+    };
     // 旧保活行的 clientModel 是备选清单，不是某次调用；只沿用已记录的实际模型。
-    let model = ["upstreamModel", "model"].into_iter().find_map(|key| {
-        entry.get(key).and_then(Value::as_str).map(str::trim).filter(|model| !model.is_empty())
-    }).unwrap_or("").to_string();
+    let model = ["upstreamModel", "model"]
+        .into_iter()
+        .find_map(|key| {
+            entry
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+        })
+        .unwrap_or("")
+        .to_string();
     for key in ["model", "clientModel", "upstreamModel"] {
         entry.insert(key.to_string(), json!(model));
     }
-    if entry.get("accountName").and_then(Value::as_str).is_none_or(|name| name.trim().is_empty()) {
-        let id = entry.get("accountId").and_then(Value::as_str).unwrap_or("").trim();
+    if entry
+        .get("accountName")
+        .and_then(Value::as_str)
+        .is_none_or(|name| name.trim().is_empty())
+    {
+        let id = entry
+            .get("accountId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
         if !id.is_empty() {
             let name = account_name(store, id);
             entry.insert("accountName".to_string(), json!(name));
@@ -258,12 +335,24 @@ pub(crate) fn normalize_request_display(store: &AccountStore, value: &mut Value)
 }
 
 fn step_failure_summary(step: &Value) -> Option<String> {
-    if let Some(rows) = step.get("failures").and_then(Value::as_array).filter(|rows| !rows.is_empty()) {
+    if let Some(rows) = step
+        .get("failures")
+        .and_then(Value::as_array)
+        .filter(|rows| !rows.is_empty())
+    {
         let mut parts = Vec::new();
         for item in rows.iter().take(3) {
-            let model = item.get("model").and_then(Value::as_str).map(str::trim).unwrap_or("");
-            let msg = item.get("message").or_else(|| item.get("msg"))
-                .and_then(Value::as_str).map(str::trim).unwrap_or("");
+            let model = item
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let msg = item
+                .get("message")
+                .or_else(|| item.get("msg"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
             match (model.is_empty(), msg.is_empty()) {
                 (false, false) => parts.push(format!("{model}: {msg}")),
                 (false, true) => parts.push(model.to_string()),
@@ -272,25 +361,40 @@ fn step_failure_summary(step: &Value) -> Option<String> {
             }
         }
         if !parts.is_empty() {
-            let suffix = if rows.len() > 3 { format!(" 等 {} 个模型失败", rows.len()) } else { String::new() };
+            let suffix = if rows.len() > 3 {
+                format!(" 等 {} 个模型失败", rows.len())
+            } else {
+                String::new()
+            };
             return Some(format!("{}{suffix}", parts.join("；")));
         }
     }
-    step.get("msg").and_then(Value::as_str).map(str::trim)
-        .filter(|text| !text.is_empty()).map(str::to_string)
+    step.get("msg")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
 }
 
 pub(crate) fn activity_failure_detail(activity: &Value) -> Option<String> {
     if !activity.is_object() {
         return None;
     }
-    if let Some(summary) = activity.get("summary").and_then(Value::as_str)
-        .map(str::trim).filter(|text| !text.is_empty()) {
+    if let Some(summary) = activity
+        .get("summary")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
         return Some(summary.to_string());
     }
     if activity.get("modelCallsSkipped").and_then(Value::as_bool) == Some(true) {
-        if let Some(reason) = activity.get("error").and_then(Value::as_str)
-            .map(str::trim).filter(|text| !text.is_empty()) {
+        if let Some(reason) = activity
+            .get("error")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
             return Some(format!("未调用保活模型：{reason}"));
         }
     }
@@ -312,8 +416,12 @@ pub(crate) fn activity_failure_detail(activity: &Value) -> Option<String> {
         }
     }
     if parts.is_empty() {
-        activity.get("error").and_then(Value::as_str)
-            .map(str::trim).filter(|text| !text.is_empty()).map(str::to_string)
+        activity
+            .get("error")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
     } else {
         Some(parts.join("；"))
     }
@@ -327,43 +435,94 @@ pub fn record_activity(
     identity: crate::server::request_stats::ApiKeyIdentity,
 ) {
     use crate::server::request_stats::{NewRequestEntry, RequestSource};
-    let Some(stats) = REQUEST_STATS.get() else { return };
+    let Some(stats) = REQUEST_STATS.get() else {
+        return;
+    };
     let body = result.as_ref().ok();
-    let model = body.and_then(|value| value.pointer("/activity/pokeModel")).and_then(Value::as_str)
-        .map(str::trim).filter(|model| !model.is_empty())
-        .or_else(|| body.and_then(|value| value.pointer("/activity/webConversation/model")).and_then(Value::as_str)
-            .map(str::trim).filter(|model| !model.is_empty())).unwrap_or("");
+    let model = body
+        .and_then(|value| value.pointer("/activity/pokeModel"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .or_else(|| {
+            body.and_then(|value| value.pointer("/activity/webConversation/model"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+        })
+        .unwrap_or("");
     let success = result.as_ref().ok().is_some_and(|value| {
-        value.pointer("/activity/pokeSucceeded").and_then(Value::as_bool) == Some(true)
-            || value.pointer("/activity/webConversation/succeeded").and_then(Value::as_bool) == Some(true)
+        value
+            .pointer("/activity/pokeSucceeded")
+            .and_then(Value::as_bool)
+            == Some(true)
+            || value
+                .pointer("/activity/webConversation/succeeded")
+                .and_then(Value::as_bool)
+                == Some(true)
     });
     let mut entry = NewRequestEntry::new(model, if success { 200 } else { 502 });
     entry.ts = Some(started_at);
     entry.id = format!("keepalive-{account_id}-{started_at}");
     entry.account_id = account_id.to_string();
-    entry.account_name = if account_name.trim().is_empty() { account_id } else { account_name.trim() }.to_string();
+    entry.account_name = if account_name.trim().is_empty() {
+        account_id
+    } else {
+        account_name.trim()
+    }
+    .to_string();
     entry.provider = Some("workbuddy-intl".to_string());
     entry.client_model = model.to_string();
     entry.upstream_model = model.to_string();
+    entry.client_protocol = "chat_completions".to_string();
+    entry.upstream_protocol = "chat_completions".to_string();
     entry.duration_ms = logging::now_ms() - started_at;
     entry.is_test = true;
-    entry.source = RequestSource { client: "checkin_keepalive".to_string(), api_key: identity, ..Default::default() };
+    entry.source = RequestSource {
+        client: "checkin_keepalive".to_string(),
+        api_key: identity,
+        ..Default::default()
+    };
     let detail = body.and_then(|value| activity_failure_detail(&value["activity"]));
     if !success {
-        let skipped = body.and_then(|value| value.pointer("/activity/modelCallsSkipped").and_then(Value::as_bool)) == Some(true);
-        entry.status = result.as_ref().err()
+        let skipped = body.and_then(|value| {
+            value
+                .pointer("/activity/modelCallsSkipped")
+                .and_then(Value::as_bool)
+        }) == Some(true);
+        entry.status = result
+            .as_ref()
+            .err()
             .map(|error| i64::from(error.http_status().as_u16()))
             .unwrap_or(if skipped { 403 } else { 502 });
-        let reason = result.as_ref().err()
+        let reason = result
+            .as_ref()
+            .err()
             .map(|error| error.message.clone())
             .or(detail)
-            .or_else(|| body.and_then(|value| value.pointer("/claim/msg").and_then(Value::as_str))
-                .map(str::trim).filter(|text| !text.is_empty()).map(str::to_string))
+            .or_else(|| {
+                body.and_then(|value| value.pointer("/claim/msg").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_string)
+            })
             .unwrap_or_else(|| "日活模型保活未成功".to_string());
-        logging::log("[Checkin]", &format!("WorkBuddy 国际版保活（{}）未成功: {reason}", entry.account_name));
+        logging::log(
+            "[Checkin]",
+            &format!(
+                "WorkBuddy 国际版保活（{}）未成功: {reason}",
+                entry.account_name
+            ),
+        );
         entry.error = Some(reason);
     } else if let Some(detail) = detail {
-        logging::log("[Checkin]", &format!("WorkBuddy 国际版保活（{}）部分未完成: {detail}", entry.account_name));
+        logging::log(
+            "[Checkin]",
+            &format!(
+                "WorkBuddy 国际版保活（{}）部分未完成: {detail}",
+                entry.account_name
+            ),
+        );
     }
     stats.record(entry);
 }
@@ -372,8 +531,9 @@ pub fn record_activity(
 /// `models` 是当前生效链，`defaultModels` 给界面提示"清空即恢复这份"。
 pub fn state() -> Value {
     use crate::server::core::{api_keys, key_scope::KeyScope};
-    let (models, bound_id) = config::with_raw(|raw| (models_from_raw(raw), binding_id_from_raw(raw)))
-        .unwrap_or_else(|| (default_models(), None));
+    let (models, bound_id) =
+        config::with_raw(|raw| (models_from_raw(raw), binding_id_from_raw(raw)))
+            .unwrap_or_else(|| (default_models(), None));
     let (api_key_id, api_key_defaulted, auth_error) = if let Some(id) = bound_id {
         let err = access_for_id(&id)
             .and_then(|(scope, _)| validate_scope(&models, &scope))
@@ -383,7 +543,9 @@ pub fn state() -> Value {
     } else if let Some(entry) = api_keys::first_usable() {
         let id = entry.id.clone();
         let (scope, _) = access_for_entry(entry);
-        let err = validate_scope(&models, &scope).err().map(|error| error.message);
+        let err = validate_scope(&models, &scope)
+            .err()
+            .map(|error| error.message);
         (Some(id), true, err)
     } else if config::parse::env_api_key_value().is_some() {
         let err = validate_scope(&models, &KeyScope::default())
@@ -394,7 +556,10 @@ pub fn state() -> Value {
         (
             None,
             false,
-            Some("日活保活会调用模型，请先在「网关 Key」页创建一把 Key（或设置环境变量 Key）".to_string()),
+            Some(
+                "日活保活会调用模型，请先在「网关 Key」页创建一把 Key（或设置环境变量 Key）"
+                    .to_string(),
+            ),
         )
     };
     json!({

@@ -82,6 +82,7 @@ pub(crate) mod vision_compat;
 pub(crate) mod web_tools;
 pub(crate) use mutations::{try_update_raw_field, try_update_raw_fields};
 pub(crate) mod parse;
+mod privacy_config;
 pub(crate) mod routing_groups;
 mod routing_profiles;
 pub(crate) mod routing_workspace;
@@ -103,9 +104,11 @@ pub use routing_profiles::{
     RoutingProviderScope, KEY_ROUTING_PROFILES,
 };
 
+
+pub use privacy_config::{save_privacy_settings, PrivacySaveError, KEY_PRIVACY_REDACTION};
 pub use sanitize_config::{
-    set_sanitize_settings, SanitizePatch, SanitizeSettings, KEY_SANITIZE_PROVIDERS,
-    KEY_SANITIZE_RULES, MAX_SANITIZE_PROVIDERS,
+    default_sanitize_providers, set_sanitize_settings, SanitizePatch, SanitizeSettings,
+    KEY_SANITIZE_PROVIDERS, KEY_SANITIZE_RULES, MAX_SANITIZE_PROVIDERS,
 };
 pub use types::*;
 pub use update_policy::{
@@ -202,6 +205,7 @@ pub struct RuntimeConfig {
     debug_mode: bool,
     /// 规则在配置读取 / 保存时编译，请求间共享，同一次转发使用完整快照。
     sanitize: SanitizeSettings,
+    privacy: privacy_config::PrivacyConfigSnapshot,
     /// 开发者角色兼容开关（设置页「网关 → 开发者角色兼容」）。
     ///
     /// 与 `sanitize_fingerprints` 同一理由：转发层**每次发送前**都要判一次
@@ -656,6 +660,7 @@ fn build(raw: Map<String, Value>) -> RuntimeConfig {
             .and_then(Value::as_bool)
             .unwrap_or(false),
         sanitize: sanitize_config::from_raw(&raw),
+        privacy: privacy_config::from_raw(&raw),
         // 只有字面 `false` 算关闭：**默认开**（缺失 → true）。改写语义无损
         // （developer 与 system 在 OpenAI 语义上等价），而默认关会让发 developer
         // 角色的客户端（新版 OpenAI SDK、Claude Code 等）一上来就撞不认识该角色

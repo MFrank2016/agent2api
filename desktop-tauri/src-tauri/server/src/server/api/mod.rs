@@ -168,6 +168,7 @@ pub mod plugin_ui;
 // 原样出给 iframe 里的插件页，让迁移过来的页面与宿主同一套色板 / 圆角 / 阴影
 pub mod plugin_theme;
 pub mod prompt;
+pub mod privacy;
 pub mod prompt_rules;
 pub mod protocol;
 // 每 provider 的行为开关（`providerOptions`）的读写入口：
@@ -208,6 +209,8 @@ pub mod sanitize;
 // 与 `/api/sanitize` 分开的理由见该模块头（指纹脱敏不可逆，这里可逆）。
 pub mod masking;
 pub mod scheduled_tasks;
+pub mod task_jobs;
+pub mod task_plugins;
 pub mod session;
 // 侧边栏布局（GET/PUT /api/sidebar-layout）：桌面壳与网页端两个 origin
 // 共享同一份菜单布局，见该文件模块头

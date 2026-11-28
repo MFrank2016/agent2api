@@ -678,7 +678,7 @@ pub(super) fn list_entry_json(
         Some(None) => (row.cost_usd, row.cost_usd.is_some(), None),
         Some(Some(detail)) => (Some(detail.cost_usd), true, Some(detail.source)),
     };
-    let mut object = serde_json::Map::with_capacity(44);
+    let mut object = serde_json::Map::with_capacity(46);
     object.insert("rowId".into(), json!(row.row_id));
     object.insert("id".into(), json!(row.id));
     object.insert("ts".into(), json!(row.ts));
@@ -721,6 +721,10 @@ pub(super) fn list_entry_json(
         object.insert("visionMode".into(), Value::String(row.vision_mode.clone()));
     }
     object.insert("hasSensitiveHits".into(), Value::Bool(row.has_sensitive_hits));
+    object.insert("hasPrivacyHits".into(), Value::Bool(row.has_privacy_hits));
+    if !row.privacy_action.is_empty() {
+        object.insert("privacyAction".into(), Value::String(row.privacy_action.clone()));
+    }
     object.insert("hasProcessFacts".into(), Value::Bool(row.has_process_facts));
     if row.internal_retries > 0 {
         object.insert("internalRetries".into(), json!(row.internal_retries));
@@ -729,6 +733,9 @@ pub(super) fn list_entry_json(
     if !row.client_user_agent.is_empty() {
         object.insert("clientUserAgent".into(), Value::String(row.client_user_agent.clone()));
     }
+    object.insert("origin".into(), json!(row.origin));
+    object.insert("clientProtocol".into(), json!(row.client_protocol));
+    object.insert("upstreamProtocol".into(), json!(row.upstream_protocol));
     Value::Object(object)
 }
 

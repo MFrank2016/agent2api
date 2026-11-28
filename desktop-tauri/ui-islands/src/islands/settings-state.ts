@@ -71,6 +71,13 @@ import {
   type SanitizePatch,
   type SanitizeState,
 } from "./settings-sanitize-model";
+import {
+  INITIAL_PRIVACY,
+  privacyStateFrom,
+  type PrivacyPatch,
+  type PrivacyPreviewResult,
+  type PrivacyState,
+} from "./settings-privacy-model";
 import { t } from "../i18n";
 import { loadPricingSettings } from "./model-pricing";
 import {
@@ -101,6 +108,7 @@ export type BusyScope =
   | "routing"
   | "debug"
   | "sanitize"
+  | "privacy"
   | "masking"
   | "thinkStrip"
   | "providerOptions"
@@ -359,6 +367,7 @@ export type SettingsSnapshot = {
   routing: RoutingState;
   debug: DebugState;
   sanitize: SanitizeState;
+  privacy: PrivacyState;
   /** 可逆出站脱敏（密钥 / 个人信息 / 自定义词） */
   masking: MaskingState;
   /** 剥离响应开头思考标签（全局开关） */
@@ -527,6 +536,7 @@ const INITIAL: SettingsSnapshot = {
     words: [],
     saved: true,
   },
+  privacy: INITIAL_PRIVACY,
   thinkStrip: { status: "loading", on: false },
   providerOptions: { status: "loading", overrides: {} },
   developerRoleCompat: { status: "loading", on: false },
@@ -1086,18 +1096,18 @@ export async function importAccounts(): Promise<void> {
     );
     if (failed) {
       // 失败明细只列前 3 条，与账号页批量操作的展示密度保持一致；
-      // 定义警告（customProvider 标记）没有账号语义，展示时注明归属
-      const detail = errors
-        .slice(0, 3)
-        .map((item) => {
+      // 跳过项带 skipped 标记，不混入失败明细；定义警告注明归属
+      const failureItems = errors.filter(item => !item?.skipped)
+      const detail = failureItems.slice(0, 3)
+        .map(item => {
           const label = item?.customProvider
             ? t("自定义提供商 {id}", { id: item?.id || t("(无 id)") })
             : (item?.id ?? t("未知账号"));
           const message = item?.message ?? t("未知原因");
           return t("{label}（{message}）", { label, message });
         })
-        .join(t("；"));
-      publish({ ioFailure: { failed, detail, more: errors.length > 3 } });
+        .join(t('；'))
+      publish({ ioFailure: { failed, detail, more: failureItems.length > 3 } })
     }
 
     // 账号被改动（新增/更新）后让主界面立刻反映：账号列表、导航计数等；
@@ -2091,7 +2101,7 @@ export async function saveTimeoutField(
   await saveNumericField(timeoutsPanel, field, raw);
 }
 
-/* ─── 调试模式 / 指纹脱敏 ── */
+/* ─── 调试模式 / 关键词替换 ── */
 
 let debugRevision = 0;
 
@@ -2170,7 +2180,7 @@ async function loadSanitize(): Promise<void> {
   try {
     renderSanitize(await shared().workbuddyDesktop?.getSanitize());
   } catch (error) {
-    console.warn("读取出站指纹脱敏设置失败:", errorMessage(error));
+    console.warn("读取关键词替换设置失败:", errorMessage(error));
     renderSanitize(null);
   }
 }
@@ -2178,7 +2188,7 @@ async function loadSanitize(): Promise<void> {
 export async function saveSanitize(next: boolean): Promise<void> {
   await saveSanitizeConfig(
     { sanitizeBlacklistFingerprints: next },
-    next ? t("✅ 出站指纹脱敏已开启") : t("已关闭出站指纹脱敏"),
+    next ? t("✅ 关键词替换已开启") : t("已关闭关键词替换"),
   );
 }
 
@@ -2202,12 +2212,12 @@ export async function saveSanitizeConfig(
     const data = await api.saveSanitize(request);
     const state = sanitizeStateFrom(data, snapshot.sanitize);
     if (state.status !== "ready")
-      throw new Error(t("未能读取保存后的指纹脱敏设置"));
+      throw new Error(t("未能读取保存后的关键词替换设置"));
     publish({ sanitize: state });
     toast(
       state.saved
-        ? (message ?? t("✅ 指纹脱敏设置已保存"))
-        : t("指纹脱敏设置仅本次运行生效，写入数据库失败，请检查配置目录"),
+        ? (message ?? t("✅ 关键词替换设置已保存"))
+        : t("关键词替换设置仅本次运行生效，写入数据库失败，请检查配置目录"),
       state.saved ? "ok" : "err",
     );
     return true;
@@ -2461,6 +2471,72 @@ export async function saveProviderOption(
   } finally {
     endBusy();
   }
+}
+
+/* ─── 隐私脱敏 ── */
+
+export function renderPrivacy(data?: unknown): void {
+  if (data === undefined) return
+  publish({ privacy: privacyStateFrom(data, snapshot.privacy) })
+}
+
+async function loadPrivacy(): Promise<void> {
+  try {
+    renderPrivacy(await shared().workbuddyDesktop?.getPrivacy?.())
+  } catch (error) {
+    console.warn('读取隐私脱敏设置失败:', errorMessage(error))
+    renderPrivacy(null)
+  }
+}
+
+export async function refreshPrivacy(): Promise<void> {
+  await loadPrivacy()
+  toast(t('隐私脱敏设置已刷新'))
+}
+
+export async function savePrivacyConfig(
+  patch: PrivacyPatch,
+  message?: string,
+): Promise<{ ok: boolean; error?: string }> {
+  if (busyScope) { repaint(); return { ok: false } }
+  beginBusy('privacy')
+  try {
+    const api = shared().workbuddyDesktop
+    if (!api?.savePrivacy) throw new Error(t('主进程桥不可用'))
+    const data = await api.savePrivacy(patch as Record<string, unknown>)
+    const state = privacyStateFrom(data, snapshot.privacy)
+    if (state.status !== 'ready') throw new Error(t('未能读取保存后的隐私脱敏设置'))
+    publish({ privacy: state })
+    toast(
+      state.saved
+        ? message ?? t('✅ 隐私脱敏设置已保存')
+        : t('隐私脱敏设置仅本次运行生效，写入数据库失败，请检查配置目录'),
+      state.saved ? 'ok' : 'err',
+    )
+    return { ok: true }
+  } catch (error) {
+    const detail = errorMessage(error)
+    toast(t('保存失败：{message}', { message: detail }), 'err')
+    return { ok: false, error: detail }
+  } finally {
+    endBusy()
+  }
+}
+
+export async function testPrivacyPreview(
+  text: string,
+  draftConfig: PrivacyPatch,
+): Promise<PrivacyPreviewResult> {
+  const api = shared().workbuddyDesktop
+  if (!api?.testPrivacy) throw new Error(t('主进程桥不可用'))
+  const res = await api.testPrivacy({
+    text,
+    config: draftConfig as Record<string, unknown>,
+  })
+  if (!res || typeof res !== 'object') {
+    throw new Error(t('模拟测试返回无效结果'))
+  }
+  return res as PrivacyPreviewResult
 }
 
 /* ─── 开发者角色兼容（developer 角色消息归一为 system）── */
@@ -3506,6 +3582,7 @@ export async function load({
     loadMasking(),
     loadThinkStrip(),
     loadProviderOptions(),
+    loadPrivacy(),
     loadDeveloperRoleCompat(),
     loadReasoningCollapse(),
     loadClineHeaders(),
@@ -3569,7 +3646,7 @@ export async function refreshDebug(): Promise<void> {
 
 export async function refreshSanitize(): Promise<void> {
   await loadSanitize();
-  toast(t("指纹脱敏设置已刷新"));
+  toast(t("关键词替换设置已刷新"));
 }
 
 export async function refreshMasking(): Promise<void> {

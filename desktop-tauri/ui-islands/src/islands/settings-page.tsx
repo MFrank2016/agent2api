@@ -166,6 +166,8 @@ import { SanitizePanel } from "./settings-sanitize";
 import { MaskingPanel } from "./settings-masking";
 import { WebToolsPanel } from "./settings-web-tools";
 import { ClientIdentificationPanel } from "../../../ui-shared/client-identification-panel";
+import { useLoginNoAutoOpen } from "../../../ui-shared/login-browser-prefs";
+import { PrivacyPanel } from "./settings-privacy";
 import { ProviderSettingsPane } from "./settings-providers";
 import { clientIdentificationApi } from "./settings-client-identification";
 // 侧边栏菜单面板（设置 → 显示）：显隐 / 顺序 / 分组。布局模型在
@@ -408,7 +410,8 @@ function RefreshButton({ id, onClick }: { id: string; onClick: () => void }) {
 /* ─── 通用分类 ─────────────────────────────── */
 
 function GeneralPane({ snap }: { snap: SettingsSnapshot }) {
-  const app = snap.app;
+  const app = snap.app
+  const [loginNoAutoOpen, setLoginNoAutoOpen] = useLoginNoAutoOpen()
   // 轻量模式只挂在「关闭到托盘」上（关闭即退出时没有窗口可轻量），
   // 状态行按 未开启托盘 → 开启托盘 → 轻量模式 三级派生
   const appState =
@@ -469,6 +472,25 @@ function GeneralPane({ snap }: { snap: SettingsSnapshot }) {
             />
           </div>
           <div className="settings-state">{appState}</div>
+        </CardContent>
+      </Card>
+
+      <Card render={<section />} className='panel'>
+        <PanelHead title={t('账号登录')} />
+        <CardContent className='panel-body'>
+          <div className='settings-switches'>
+            <SwitchRow
+              id='settings-login-no-auto-open'
+              label={t('使用系统浏览器时不自动打开')}
+              checked={loginNoAutoOpen}
+              onCheckedChange={setLoginNoAutoOpen}
+            />
+          </div>
+          <div className='settings-state'>
+            {loginNoAutoOpen
+              ? t('使用系统浏览器登录时，仅在弹窗内生成只读授权链接供复制，不自动拉起默认浏览器。')
+              : t('使用系统浏览器登录时，自动拉起默认浏览器，同时在弹窗内保留授权链接供复制。')}
+          </div>
         </CardContent>
       </Card>
 
@@ -906,7 +928,7 @@ const PROVIDER_OPTION_KEYS: ReadonlyArray<{
   label: string;
   custom: boolean;
 }> = [
-  { key: "sanitizeBlacklistFingerprints", label: t("指纹脱敏"), custom: true },
+  { key: "sanitizeBlacklistFingerprints", label: t("关键词替换"), custom: true },
   { key: "stripLeadingThink", label: t("剥离思考标签"), custom: true },
   { key: "stripNewlineKeepalive", label: t("保活换行丢弃"), custom: false },
 ];
@@ -1607,7 +1629,9 @@ function SecurityPane({ snap }: { snap: SettingsSnapshot }) {
 
   return (
     <>
-      <Card render={<section />} className="panel">
+      <PrivacyPanel snap={snap} />
+
+      <Card render={<section />} className='panel'>
         <PanelHead
           title={t("网关跨域访问（CORS）")}
           tip={TIPS.cors}
