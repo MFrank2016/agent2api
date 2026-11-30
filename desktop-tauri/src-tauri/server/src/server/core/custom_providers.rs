@@ -213,13 +213,13 @@ const FETCH_MODELS_TIMEOUT_MS: u64 = 15_000;
 /// baseUrl / enabled）缺失时按各自默认值补齐（见 `item_of`），不在这里丢弃 ——
 /// 「能列出来但编辑时才报缺字段」比「静默消失」好定位。
 fn read_items() -> Vec<Value> {
-    let raw = config::current();
-    let items = raw
-        .raw()
-        .get(KEY_CUSTOM_PROVIDERS)
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    // 只借读锁克隆这一个数组：`config::current()` 会把整份 raw（含提示词全文）
+    // 深克隆一次，而本函数在列表 / 转发路径上会被反复调用。
+    let items = config::with_raw(|raw| {
+        raw.get(KEY_CUSTOM_PROVIDERS).and_then(Value::as_array).cloned()
+    })
+    .flatten()
+    .unwrap_or_default();
     let mut items: Vec<Value> = items
         .into_iter()
         .filter_map(|item| {
@@ -626,15 +626,29 @@ where
         .collect()
 }
 
-/// 按 id 取一条；不存在返回 None。
-pub fn get(id: &str) -> Option<Value> {
+/// 在原始条目数组里按 id 定位一条；与 `read_items` 的「createdAt 稳定升序 +
+/// 首个命中」口径一致（同 id 重复时取 createdAt 最小、并列取靠前的那条）。
+fn raw_item_of<'a>(items: &'a [Value], id: &str) -> Option<&'a Map<String, Value>> {
     let id = id.trim();
     if id.is_empty() {
         return None;
     }
-    read_items()
-        .into_iter()
-        .find(|item| item.get("id").and_then(Value::as_str) == Some(id))
+    items
+        .iter()
+        .filter_map(Value::as_object)
+        .filter(|object| object.get("id").and_then(Value::as_str).map(str::trim) == Some(id))
+        .min_by_key(|object| object.get("createdAt").and_then(Value::as_i64).unwrap_or(0))
+}
+
+/// 按 id 取一条；不存在返回 None。
+pub fn get(id: &str) -> Option<Value> {
+    // 直接在原始数组里定位并只归一命中那一条：逐账号路径（公开形态 / 余额查询）
+    // 每次调用都走这里，不能为查一条记录重建整份列表、更不能克隆整份配置。
+    let object = config::with_raw(|raw| {
+        raw_item_of(raw.get(KEY_CUSTOM_PROVIDERS)?.as_array()?, id).cloned()
+    })
+    .flatten()?;
+    Some(item_of(&object))
 }
 
 /// 这个 id 是不是**已注册的自定义提供商**。
@@ -1736,6 +1750,20 @@ fn validate_balance_scheme(value: Option<&Value>) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `get` 的原始数组定位口径：id 两端空白视为同一条；重复 id 取 createdAt 最小。
+    #[test]
+    fn raw_item_lookup_matches_read_items_order() {
+        let items = vec![
+            json!({ "id": " x ", "createdAt": 20, "name": "later" }),
+            json!({ "id": "x", "createdAt": 10, "name": "earlier" }),
+            json!({ "id": "y", "createdAt": 5 }),
+        ];
+        assert_eq!(raw_item_of(&items, "x").unwrap()["name"], "earlier");
+        assert_eq!(raw_item_of(&items, " y ").unwrap()["createdAt"], 5);
+        assert!(raw_item_of(&items, "missing").is_none());
+        assert!(raw_item_of(&items, "  ").is_none());
+    }
 
     /// 从请求体派生出的**记录草稿**（不含 id / createdAt 这类落库时才生成的字段）。
     ///
