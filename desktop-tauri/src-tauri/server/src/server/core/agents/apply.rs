@@ -2,6 +2,10 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(test)]
+#[path = "apply_tests.rs"]
+mod tests;
+
 use super::{
     backups, clients,
     files::{self, Change},
@@ -94,6 +98,14 @@ pub fn apply_plan(def: &ClientDef, path: &Path, plan: &clients::Plan, token: &st
     let _guard = mutation_lock().lock().map_err(|_| "客户端配置写入锁不可用")?;
     preview::verify(plan, def.id, token)?;
     write_plan(def, path, plan)
+}
+
+pub fn apply_plan_with<T>(def: &ClientDef, path: &Path, plan: &clients::Plan, token: &str,
+    persist: impl FnOnce(&mut dyn FnMut() -> Result<(), String>) -> Result<T, String>,
+) -> Result<T, String> {
+    let _guard = mutation_lock().lock().map_err(|_| "客户端配置写入锁不可用")?;
+    preview::verify(plan, def.id, token)?;
+    persist(&mut || write_plan(def, path, plan))
 }
 
 pub fn apply_resource(def: &ClientDef, path: &Path, plan: &clients::Plan) -> Result<(), String> {
@@ -326,13 +338,15 @@ pub fn restore(
 }
 
 pub fn applied_status(client: &str, path: &Path) -> Result<Value, String> {
-    let backups = backups::list(client, path)?;
-    let Some(last) = backups.iter().rev().find(|b| {
-        matches!(
-            b.phase.as_str(),
-            "committed" | "prepared" | "restore_prepared"
-        )
-    }) else {
+    applied_status_with_ids(client, path, None)
+}
+
+pub fn applied_status_with_ids(
+    client: &str,
+    path: &Path,
+    pre_scanned: Option<&[String]>,
+) -> Result<Value, String> {
+    let Some(last) = backups::latest_active(client, path, pre_scanned)? else {
         return Ok(json!({ "canUndo": false, "canDisconnect": false }));
     };
     let unchanged = last.files.iter().all(|file| {

@@ -1,39 +1,6 @@
-//! 余额 / 积分查询的编排层：目标集合解析、跨账号并发、结果落记录表，以及
-//! 「每账号各自到期」的心跳调度（全局「定时查询积分」任务已退役）。
-//!
-//! ── 查询的三条入口共用同一份编排 ─────────────────────────────
-//!   - 手动批量（工具栏「查询余额」→ `query_all(store, None)`）；
-//!   - 手动单查（账号行的「余额」按钮 → `query_all(store, Some(id))`）；
-//!   - 自动查询（`spawn_sweeper` 的心跳循环，每轮只查「配置了自动查询且到期」
-//!     的账号）。
-//! 三条路径查询完都**写记录表**（`core::usage_records`）：手动查询因此天然
-//! 顺延该账号的下一轮自动排期（到期 = 上次尝试 + 间隔，排期没有独立状态），
-//! 余额不足的跳过 / 禁用判定也拿到的都是最新读数。
-//!
-//! ── 每账号到期判定（没有独立排期状态）────────────────────────
-//! 到期 = `记录.last_attempt_at + 账号配置的间隔 <= now`，是「记录 + 配置」的
-//! 纯函数：重启不重置节奏（记录在库里）、手动查询天然顺延（写记录即推进
-//! last_attempt）、账号删除即失效（记录被孤儿清理扫掉）。失败**不退避**：
-//! 失败行照常写记录（上次尝试时间被推进），下一轮仍按配置间隔来 —— 与
-//! OmniProxy 的调度同口径。
-//!
-//! ── 余额不足的两档处理（与 OmniProxy 同构）───────────────────
-//!   - skip（软跳过）：不改任何状态，转发选路按 `usage_records::balance_facts`
-//!     的内存事实实时剔除（见 `upstream::rotate`），余额回升自动恢复参与；
-//!   - disable（硬禁用）：查询成功落记录后由 `enforce_low_balance_disable`
-//!     判定，低于阈值就把账号 `enabled` 置 false —— 不自动恢复，需手动启用；
-//!     自动查询**继续**跑（禁用只表示不参与转发，余额保持新鲜供用户判断）。
-//! 判定口径与余额列同一数字（`usage_records::extract_remaining`）。
-//!
-//! ── 限制器（余额 / Token 规则列表）与 Token 周期消耗 ─────────
-//! 「余额不足处理」已升级为每账号的**限制器规则列表**（`core::limiter`，
-//! 账号记录的 `limiters` 键）：余额规则沿用上面两档的语义与判定（判定函数
-//! 已改读有效规则），Token 规则另带重置周期。Token 侧的心跳职责在本循环：
-//! 每轮先**全量刷新窗口事实**（`limiter::refresh_token_facts`，窗口对齐自然
-//! 时间，翻页即归零），再做 **Token 自动禁用判定**（`enforce_token_disable`，
-//! disable 档命中即禁用、不自动恢复）；skip 档由选路过滤读同一份事实表拦截。
-
-use std::time::Duration;
+//! 手动、批量与自动余额查询共用按账号隔离的任务。每条完成后立即落库；
+//! 配置变化、取消和替换使旧任务失效，结果提交与限制器判定使用同一份有效配置。
+//! 单次上游超时之外，整轮查询还有独立的总时限，重试不能越过该时限。
 
 use serde_json::{json, Value};
 
@@ -43,14 +10,61 @@ use crate::server::core::usage_records;
 
 use crate::server::logging;
 
-/// 余额查询失败的原因：区分「没有凭证」（Node 的早退分支，少 name 键）与
-/// 「请求失败」（带 name 键）。第二个字段是给前端的**机器可识别标记**（当前
-/// 只有「未配置查询凭证」用，见 `adapter::USAGE_NOT_CONFIGURED_CODE`）：前端据此
-/// 把这一条显示成中性提示而不是红色失败，比按文案匹配可靠。
-enum UsageFailure {
-    /// 账号没有可用凭证 —— Node 里那个 `return { id, usage:null, error }`
-    NoCredentials,
-    Request(String, Option<String>),
+pub(crate) mod config;
+pub(crate) mod diagnostics;
+pub mod jobs;
+pub(crate) mod network;
+mod query;
+mod recovery;
+mod queue;
+mod run;
+
+use query::UsageFailure;
+
+pub(crate) fn current_query_deadline() -> Option<tokio::time::Instant> {
+    QUERY_DEADLINE.try_with(|deadline| *deadline).ok().flatten()
+}
+
+tokio::task_local! {
+    static QUERY_ACCOUNT: Option<(String, String)>;
+    static QUERY_DEADLINE: Option<tokio::time::Instant>;
+    static QUERY_CANCEL: Option<tokio_util::sync::CancellationToken>;
+}
+
+pub(crate) async fn scope_query_deadline<F: std::future::Future>(deadline: Option<tokio::time::Instant>, work: F) -> F::Output {
+    QUERY_DEADLINE.scope(deadline, work).await
+}
+
+pub(crate) fn account_query_deadline(provider: &str, account: &str) -> Option<tokio::time::Instant> {
+    is_account_query(provider, account).then(|| QUERY_DEADLINE.try_with(|deadline| *deadline).ok().flatten()).flatten()
+}
+
+pub(crate) async fn scope_query_cancel<F: std::future::Future>(
+    cancel: Option<tokio_util::sync::CancellationToken>,
+    work: F,
+) -> F::Output {
+    QUERY_CANCEL.scope(cancel, work).await
+}
+
+pub(crate) fn account_query_cancel(provider: &str, account: &str) -> Option<tokio_util::sync::CancellationToken> {
+    is_account_query(provider, account)
+        .then(|| QUERY_CANCEL.try_with(Clone::clone).ok().flatten())
+        .flatten()
+}
+
+pub(crate) async fn scope_account_query<F: std::future::Future>(
+    provider: &str,
+    account: &str,
+    active: bool,
+    work: F,
+) -> F::Output {
+    QUERY_ACCOUNT.scope(active.then(|| (provider.to_string(), account.to_string())), work).await
+}
+
+pub(crate) fn is_account_query(provider: &str, account: &str) -> bool {
+    !provider.is_empty() && !account.is_empty() && QUERY_ACCOUNT.try_with(|current| {
+        current.as_ref().is_some_and(|(owner, id)| owner == provider && id == account)
+    }).unwrap_or(false)
 }
 
 /// 目标集合解析失败。
@@ -133,66 +147,10 @@ pub fn resolve_batch_targets(
     Ok((targets, skipped))
 }
 
-/// 单账号余额查询：任何失败都收敛为 `{error}` 而不是抛出（批量查询不被单账号
-/// 拖垮），刷新重试在 `query_usage_inner` 里。
-async fn query_usage_for(store: &AccountStore, account: &Value) -> Value {
-    let id = account.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-    let name = account.get("name").cloned().unwrap_or(Value::Null);
-    let started = std::time::Instant::now();
-    // 凭证与 provider 都从目标集合里的账号对象读，**不回读账号文件**：
-    // 20 个账号并发时那次回读会变成 20 次整库读盘，而答案已在手上。
-    // `hasCredentials` 是 store 逐条给出的统一判据（缺省视为有）。
-    //
-    // 自定义家（含「预置 API」卡片建的那些）另有**一份查询凭证**（NewAPI 的
-    // 访问令牌 / 商汤的控制台账号密码 / 智谱的控制台令牌，见
-    // `providers::custom::balance`）：只靠它也能查余额，所以「有余额方案」
-    // 就放行 —— 不然一个没填转发 Key 的账号只会得到笼统的「没有可用凭证」，
-    // 而真正该说的是「哪一份凭证缺了」（各方案自己给 400「未配置」）。
-    let has_credentials = account.get("hasCredentials").and_then(Value::as_bool) != Some(false)
-        || account
-            .get("balanceQuery")
-            .and_then(|query| query.get("scheme"))
-            .is_some();
-    let outcome = if has_credentials {
-        let provider_id = account
-            .get("provider")
-            .and_then(Value::as_str)
-            .unwrap_or(crate::server::core::providers::DEFAULT_PROVIDER_ID);
-        query_usage_inner(store, provider_id, &id).await
-    } else {
-        Err(UsageFailure::NoCredentials)
-    };
-    let row = match outcome {
-        Ok(usage) => json!({ "id": id, "name": name, "usage": usage, "error": Value::Null }),
-        // Node 的这条早退 `return` **不含 name 键**（只有 catch 分支才带）
-        Err(UsageFailure::NoCredentials) => {
-            json!({ "id": id, "usage": Value::Null, "error": "没有可用凭证" })
-        }
-        Err(UsageFailure::Request(message, code)) => {
-            json!({ "id": id, "name": name, "usage": Value::Null, "error": message, "code": code })
-        }
-    };
-    let provider = account.get("provider").and_then(Value::as_str)
-        .unwrap_or(crate::server::core::providers::DEFAULT_PROVIDER_ID);
-    let error = row.get("error").and_then(Value::as_str);
-    let not_configured = row.get("code").and_then(Value::as_str)
-        == Some(crate::server::core::providers::adapter::USAGE_NOT_CONFIGURED_CODE)
-        || matches!(error, Some("没有可用凭证"));
-    let level = if error.is_none() || not_configured { "debug" } else { "warn" };
-    let summary = if error.is_none() { "余额查询完成" } else if not_configured { "余额查询未配置" } else { "余额查询失败" };
-    logging::log_event(level, "account", summary, Some(json!({
-        "provider": provider,
-        "providerLabel": crate::server::core::providers::label_of(provider),
-        "account": id,
-        "accountName": name,
-        "action": "usage.query",
-        "summary": summary,
-        "outcome": if error.is_none() { "success" } else { "failed" },
-        "detail": error,
-        "code": row.get("code"),
-        "durationMs": started.elapsed().as_millis() as u64,
-    })));
-    row
+fn no_usage_retry(code: Option<&str>) -> bool {
+    recovery::requires_action(code) || code.is_some_and(|code| matches!(code,
+        "usage_not_configured" | "account_proxy_unavailable" | "refresh_token_expired" | "credential_refresh_unavailable" | "plugin_busy")
+        || code.starts_with("cline_refresh_"))
 }
 
 /// 查询一个账号的余额 / 积分（**按账号所属 provider 分流到适配器**）。
@@ -215,6 +173,7 @@ async fn query_usage_inner(
     store: &AccountStore,
     provider_id: &str,
     id: &str,
+    refresh_available: &mut bool,
 ) -> Result<Value, UsageFailure> {
     // 自定义提供商（含「预置 API」卡片建的那些）走**余额方案**那条路：它们
     // 没有 `ProviderKind`（不在注册表里），只有提供商记录上的 `balanceScheme`
@@ -225,7 +184,7 @@ async fn query_usage_inner(
         // 401 刷新重试那一步 —— 有的话反而会把「凭证不对」变成两条错误
         return crate::server::core::providers::custom::balance::query_usage(store, id)
             .await
-            .map_err(|error| UsageFailure::Request(error.message, error.code));
+            .map_err(|error| UsageFailure::Request(error.message, error.code, error.status_code));
     }
     // 注册表里没有的 id（前端比后端新、或手改过的账号文件）：明确报「未知的
     // 提供商」，不猜成任何一家（与全仓的 provider 口径一致）。
@@ -238,14 +197,22 @@ async fn query_usage_inner(
         return Err(UsageFailure::Request(
             format!("未知的提供商 {provider_id}，无法查询余额"),
             None,
+            501,
         ));
     };
     match adapter.query_usage(store, id).await {
         Ok(usage) => Ok(usage),
         Err(error) => {
             // 不支持刷新的家直接返回原错误（CatPaw：重试必然失败，见上）
-            if error.status_code != 401 || !adapter.supports_refresh() || store.needs_relogin(id) {
-                return Err(UsageFailure::Request(error.message, error.code));
+            if error.status_code != 401 || !adapter.supports_refresh() || store.needs_relogin(id) || !*refresh_available {
+                return Err(UsageFailure::Request(error.message, error.code, error.status_code));
+            }
+            *refresh_available = false;
+            if let Some(trace) = diagnostics::current() {
+                trace.failed(&error.message, error.code.as_deref(), error.status_code);
+            }
+            if !diagnostics::retry_fits(std::time::Duration::ZERO) {
+                return Err(UsageFailure::Request(error.message, error.code, error.status_code));
             }
             if let Err(refresh_error) = adapter.refresh_access_token(store, id).await {
                 // 刷新失败时**原始错误不能丢**：401 的两种含义（token 临期 /
@@ -253,6 +220,9 @@ async fn query_usage_inner(
                 // 上游术语（小浣熊是 `authorization_verify_error`）用户既看不懂、
                 // 也不知道该做什么。两句都给出，并明确「重新登录」这条出路
                 // ——这里能走到刷新，说明这家有续期能力，凭证失效的解法就是换一份。
+                if recovery::requires_action(refresh_error.code.as_deref()) {
+                    return Err(UsageFailure::Request(refresh_error.message, refresh_error.code, refresh_error.status_code));
+                }
                 return Err(UsageFailure::Request(
                     format!(
                         "{}；自动续期也失败：{}（登录态可能已被上游作废，请重新登录或重新导入该账号的凭证）",
@@ -263,12 +233,13 @@ async fn query_usage_inner(
                     // 它描述的是「刷新也救不回来」这个结论，与上游返回的哪个
                     // 业务码无关。
                     Some(USAGE_CREDENTIAL_DEAD_CODE.to_string()),
+                    refresh_error.status_code,
                 ));
             }
             adapter
                 .query_usage(store, id)
                 .await
-                .map_err(|retry| UsageFailure::Request(retry.message, retry.code))
+                .map_err(|retry| UsageFailure::Request(retry.message, retry.code, retry.status_code))
         }
     }
 }
@@ -301,7 +272,7 @@ fn is_guest(account: &Value) -> bool {
 /// 所以按账号形态一并排除：自动调度不再给它排期、批量查询不再把它算进分母。
 /// 单账号路径（`?id=`）**不**过这条判据（见 `query_all`），用户手点那一行时
 /// 仍会得到插件给的中性说明，而不是一个说不清理由的静默。
-fn supports_usage(account: &Value) -> bool {
+pub(crate) fn supports_usage(account: &Value) -> bool {
     if is_guest(account) {
         return false;
     }
@@ -323,61 +294,51 @@ pub(crate) fn supports_usage_provider(provider_id: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// 逐账号并发查询余额 / 积分汇总
-/// （`{ results: [{id,name,usage,error,code?}], skipped }`）。
-///
-/// 目标集合是**全部可用账号**（`resolve_batch_targets(provider = None)`，
-/// 不看启用状态，见那里的说明），逐账号按 `provider` 分流到
-/// `ProviderAdapter::query_usage`。手动批量与手动单查走这里，自动查询的
-/// 心跳循环复用同一套单账号编排（`query_usage_for`）—— 三条入口的结果
-/// 都**落记录表**（见模块头），余额不足的跳过 / 禁用判定因此拿到的一直是
-/// 最新读数，手动查询也天然顺延该账号的下一轮自动排期。
-///
-/// **并发**是关键：Node 版用 `Promise.all`，20 个账号串行会让前端转圈 20 次
-/// 往返。这里用 `join_all` 在同一个任务里并发轮询（每个 future 都是网络等待，
-/// 天然交错），且**结果顺序与 targets 一致** —— 与 `Promise.all` 语义相同。
-/// **超时由各适配器自己设**（15~20 秒）；这里不叠加第二层超时 —— 那会让
-/// 「上游慢」与「网关掐断」在日志里无法区分。
-///
-/// ── `id`：显式指定时只查这一个 ──────────────────────────────
-/// **用户手点某一行账号的「积分」按钮**问的是「这个账号现在还剩多少」。
-/// 账号被禁用只说明它不参与转发，与其余额能不能查没有关系 —— 按启用状态把
-/// 这次查询挡掉，界面只会得到一句「未返回余额数据」，用户看不出是「禁用了」
-/// 还是「上游挂了」。所以指定 id 时按 `resolve_batch_targets` 的单查分支走
-/// （那条分支只认 id，不做范围与可用性过滤），也不过滤 `supports_usage`：
-/// 能力过滤是给批量路径避免一整片 501 的，单查应当如实报「这家不支持」。
-/// 批量路径现在同样不看启用状态（见 `resolve_batch_targets`），两条路径的
-/// 唯一差别就是「查一个」还是「查全部可用」。
-///
-/// 未知 id 由 `resolve_batch_targets` 报 404「账号不存在」。
+pub fn refresh_configuration(store: &AccountStore) { jobs::reconcile(store); }
+
+/// 转发遇到上游明确报余额/积分不足时，触发一次带防抖（15 秒）的异步余额补查，
+/// 尽快把真实余额读数拉平并与账号级余额暂停水位线对齐，避免阻塞当前转发链路。
+pub(crate) fn refresh_after_balance_error(store: &AccountStore, account_id: &str) {
+    if account_id.is_empty() {
+        return;
+    }
+    const DEBOUNCE_MS: i64 = 15_000;
+    let now = logging::now_ms();
+    if now.saturating_sub(usage_records::load(account_id).last_attempt_at) < DEBOUNCE_MS {
+        return;
+    }
+    let Some(account) = store.route_account(account_id) else {
+        return;
+    };
+    if !supports_usage(&account)
+        || account.get("needsRelogin").and_then(Value::as_bool) == Some(true)
+        || recovery::waiting_for_change(store, account_id)
+    {
+        return;
+    }
+    let store = store.clone();
+    crate::spawn_task(async move {
+        let _ = run::start(&store, &account, false);
+    });
+}
+
+pub fn start_queries(store: &AccountStore, id: Option<&str>, replace: bool) -> Result<Value, TargetError> {
+    let single = id.filter(|value| !value.is_empty());
+    let (targets, skipped) = resolve_batch_targets(store, None, single)?;
+    let targets: Vec<_> = targets.iter().filter(|account| single.is_some() || supports_usage(account)).collect();
+    let queries: Vec<Value> = targets.iter().filter_map(|account| run::start(store, account, replace).map(|job| job.state())).collect();
+    if queries.len() != targets.len() {
+        return Err(TargetError { message: "部分余额查询未能启动，请检查账号与数据库状态".to_string(), status_code: 503 });
+    }
+    Ok(json!({ "queries": queries, "skipped": skipped }))
+}
+
 pub async fn query_all(store: &AccountStore, id: Option<&str>) -> Result<Value, TargetError> {
     let single = id.filter(|value| !value.is_empty());
-    // `provider = None`：跨四家取目标（签到那条仍按 provider 过滤）
     let (targets, skipped) = resolve_batch_targets(store, None, single)?;
-    let queried: Vec<&Value> = targets
-        .iter()
-        .filter(|account| single.is_some() || supports_usage(account))
-        .collect();
-    let futures: Vec<_> = queried
-        .iter()
-        .map(|account| query_usage_for(store, account))
-        .collect();
-    let mut results = futures::future::join_all(futures).await;
-    // 每行结论落记录表 + 跑「余额不足自动禁用」钩子：手动与自动两条路径在
-    // 这里汇合（见模块头）。账号对象与结果行按构造顺序一一对齐
-    // （`queried` 与 `results` 同源同序），配置就在手上，不必回读账号列表。
-    for (account, row) in queried.iter().zip(results.iter_mut()) {
-        write_row_record(row);
-        enforce_low_balance_disable(store, account, row);
-        if let Some(id) = account.get("id").and_then(Value::as_str) {
-            let record = usage_records::load(id);
-            row["at"] = json!(record.last_attempt_at);
-            row["lastSuccessAt"] = json!(record.last_success_at);
-            if row.get("error").and_then(Value::as_str).is_some() {
-                row["lastUsage"] = json!(record.usage);
-            }
-        }
-    }
+    let queries: Vec<_> = targets.iter().filter(|account| single.is_some() || supports_usage(account))
+        .filter_map(|account| run::start(store, account, false)).map(jobs::wait).collect();
+    let results = futures::future::join_all(queries).await;
     Ok(json!({ "results": results, "skipped": skipped }))
 }
 
@@ -396,8 +357,9 @@ fn write_row_record(row: &Value) {
         usage: row.get("usage").filter(|usage| !usage.is_null()).cloned(),
         error: row.get("error").and_then(Value::as_str).map(str::to_string),
         code: row.get("code").and_then(Value::as_str).map(str::to_string),
+        diagnostics: row.get("diagnostics").filter(|value| !value.is_null()).cloned(),
     };
-    usage_records::write_result(id, &outcome);
+    usage_records::write_result(id, &outcome, "", "");
 }
 
 /// 「余额不足自动禁用」钩子：查询**成功**落记录后判定（失败行不动 —— 读数
@@ -540,7 +502,7 @@ pub fn spawn_sweeper(store: AccountStore) {
     crate::spawn_task(async move {
         loop {
             sweep_due(&store).await;
-            tokio::time::sleep(Duration::from_millis(SWEEP_TICK_MS)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(SWEEP_TICK_MS)).await;
         }
     });
 }
@@ -564,11 +526,11 @@ async fn sweep_due(store: &AccountStore) {
     let now = logging::now_ms();
     // 全量账号快照（不看启用 / 可用）：Token 事实表要覆盖所有配了规则的账号，
     // 包括禁用的 —— 用户重新启用时读数已经在，不用等下一轮刷新才生效
-    let all_accounts: Vec<Value> = store
-        .list_accounts()
-        .get("accounts")
-        .and_then(Value::as_array)
-        .cloned()
+    let mut accounts_snapshot = store.list_accounts();
+    let all_accounts: Vec<Value> = accounts_snapshot
+        .get_mut("accounts")
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
         .unwrap_or_default();
     limiter::refresh(&all_accounts);
     limiter::enforce_disable(store, &all_accounts);
@@ -577,16 +539,20 @@ async fn sweep_due(store: &AccountStore) {
         limiter::refresh_token_facts(&kinds);
         enforce_token_disable(store, &all_accounts, now);
     }
-    let due: Vec<(Value, i64)> = match resolve_batch_targets(store, None, None) {
-        Ok((targets, _skipped)) => targets,
-        Err(_) => return, // 目标集合解析失败（库不可用等）：这一轮什么都不做
-    }
+    let targets: Vec<Value> = all_accounts
+        .into_iter()
+        .filter(|account| account.get("available").and_then(Value::as_bool).unwrap_or(true))
+        .collect();
+    let due: Vec<(Value, i64)> = targets
     .into_iter()
     .filter(supports_usage)
+    .filter(|account| !crate::server::core::plugin_host::operations::active_for_provider(
+        account.get("provider").and_then(Value::as_str).unwrap_or("")))
     .filter(|account| account.get("needsRelogin").and_then(Value::as_bool) != Some(true))
     .filter_map(|account| {
         let interval = usage_records::query_interval_of(&account)?;
         let id = account.get("id").and_then(Value::as_str)?;
+        if recovery::waiting_for_change(store, id) { return None; }
         let record = usage_records::load(id);
         // 到期 = 上次尝试 + 间隔；「凭据已失效」按 1 小时退避（见 `failure_backoff`）。
         let due_at = record.last_attempt_at + interval * 1000 + failure_backoff(&record);
@@ -596,20 +562,8 @@ async fn sweep_due(store: &AccountStore) {
     if due.is_empty() {
         return;
     }
-    // 先占位再发请求（`usage_records` 模块头的硬约束：被杀不留「没跑过」状态）
     for (account, _) in &due {
-        if let Some(id) = account.get("id").and_then(Value::as_str) {
-            usage_records::mark_attempt(id);
-        }
-    }
-    let futures: Vec<_> = due
-        .iter()
-        .map(|(account, _)| query_usage_for(store, account))
-        .collect();
-    let results = futures::future::join_all(futures).await;
-    for ((account, _), row) in due.iter().zip(results.into_iter()) {
-        write_row_record(&row);
-        enforce_low_balance_disable(store, account, &row);
+        run::start(store, account, false);
     }
 }
 
@@ -636,6 +590,7 @@ async fn sweep_due(store: &AccountStore) {
 ///
 /// 访客没有积分体系（见 `supports_usage` 的说明），其历史失败记录也不返回。
 pub fn snapshot(store: &AccountStore) -> Value {
+    let queries = jobs::states(store);
     let records = usage_records::load_all();
     let accounts = store.list_accounts();
     let list = accounts.get("accounts").and_then(Value::as_array);
@@ -660,9 +615,12 @@ pub fn snapshot(store: &AccountStore) -> Value {
                 "usage": Value::Null,
                 "error": error,
                 "code": record.code,
+                "diagnostics": record.diagnostics,
                 "at": record.last_attempt_at,
                 "lastUsage": record.usage,
                 "lastSuccessAt": record.last_success_at,
+                "requestId": record.query_request_id,
+                "stale": !record.query_config.is_empty() && account.get("usageConfigKey").and_then(Value::as_str) != Some(record.query_config.as_str()),
             }));
         } else if let Some(usage) = record.usage.as_ref() {
             rows.push(json!({
@@ -672,6 +630,8 @@ pub fn snapshot(store: &AccountStore) -> Value {
                 "error": Value::Null,
                 "at": record.last_attempt_at,
                 "lastSuccessAt": record.last_success_at,
+                "requestId": record.query_request_id,
+                "stale": !record.query_config.is_empty() && account.get("usageConfigKey").and_then(Value::as_str) != Some(record.query_config.as_str()),
             }));
         }
     }
@@ -708,6 +668,7 @@ pub fn snapshot(store: &AccountStore) -> Value {
         )).cloned().collect();
     json!({
         "at": at,
+        "queries": queries,
         "results": rows,
         "skipped": 0,
         "tokenAt": now,

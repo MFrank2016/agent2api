@@ -177,6 +177,7 @@ async fn submit(name: &str, args: &Value, ctx: &McpRequestContext, db: &Db) -> R
     let store = ctx.store.clone();
     let target_copy = target.clone();
     blocking::run(move || image_config::validate_target(&store, &target_copy, operation)).await??;
+    let usage_lease = super::model_access::check_usage_limit(Some(&scope))?;
     let timeout = tool_services::timeout_seconds(tool_services::IMAGE_GENERATION_SERVICE_ID);
     let db = db.clone();
     let db_copy = db.clone();
@@ -184,6 +185,7 @@ async fn submit(name: &str, args: &Value, ctx: &McpRequestContext, db: &Db) -> R
     let hash_copy = hash.clone();
     let state = ctx.state.clone();
     let source = ctx.source.clone();
+    let key_source = ctx.key_source.clone();
     // 受理落库与启动独立于 HTTP 请求生命周期，断线不能只留下占位记录。
     let acceptance = tokio::spawn(async move {
         let (job, created) = blocking::run(move || image_jobs::create(&db_copy, &config, image_jobs::NewJob {
@@ -193,8 +195,9 @@ async fn submit(name: &str, args: &Value, ctx: &McpRequestContext, db: &Db) -> R
         if created {
             let id = job.id.clone();
             tokio::spawn(async move {
+                let _usage_lease = usage_lease;
                 run_job(state, db, id, payload, ImageExecution { operation, headers: HeaderMap::new(),
-                    scope: Some(scope), source, started_at: logging::now_ms(), is_assistant: false }, timeout).await;
+                    scope: Some(scope), key_source, source, started_at: logging::now_ms(), is_assistant: false }, timeout).await;
             });
         }
         Ok::<_, GatewayError>(job)
@@ -215,7 +218,7 @@ fn name_for(operation: ImageOperation) -> &'static str {
 }
 
 async fn run_job(state: ServerState, db: Db, id: String, mut payload: Value, input: ImageExecution, timeout: u64) {
-    let telemetry = Arc::new(RequestTelemetry::new());
+    let telemetry = Arc::new(RequestTelemetry::new_with_model_key(input.key_source.clone()));
     telemetry.ensure_id(&id);
     let deadline = Instant::now() + Duration::from_secs(timeout);
     let preparation = async {

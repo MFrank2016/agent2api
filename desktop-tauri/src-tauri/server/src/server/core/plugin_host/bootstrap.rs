@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent2api_provider_protocol as proto;
+use futures::{stream, StreamExt};
 
 use crate::server::core::account_store::AccountStore;
 use crate::server::core::providers::error_kind::QuotaKind;
@@ -235,19 +236,15 @@ impl GatewayCallbacks for StoreCallbacks {
                 if store.account_provider_of(&account).as_deref() != Some(provider.as_str()) {
                     return Err("账号归属已变化".to_string());
                 }
-                // 插件只上报「这个模型限额了」，不带归类：按最保守的 Quota 记
-                // （模型级、停到 resetAt），既不误判成分钟级限流而反复重试，也不会
-                // 因为缺 kind 就把整个账号摘掉。Retry-After 协议里也没有。
-                store.mark_rate_limited(
-                    &account,
-                    &model,
-                    429,
-                    None,
-                    reset_at.map(|value| value as f64),
-                    "插件上报限额",
-                    QuotaKind::Quota,
-                    None,
-                );
+                let class = crate::server::core::providers::adapter::UpstreamErrorClass::QuotaLimited {
+                    status: 429, upstream_code: None, reset_at, message: "插件上报限额".into(),
+                };
+                let decision = crate::server::core::upstream::error_policy::decide(&provider, &model, &class, 429,
+                    &serde_json::json!({ "resetAt": reset_at }), false, false);
+                if decision.cooldown() {
+                    store.mark_policy_cooldown(&account, &model, decision.scope, 429, None,
+                        reset_at, "插件上报限额", &decision.rule, decision.floor_ms);
+                }
                 Ok(())
             }).await.map_err(|error| proto::WireError::with_code(error.message, proto::WireError::INTERNAL))?
                 .map_err(|message| proto::WireError::with_code(message, super::CALLBACK_FORBIDDEN))
@@ -301,6 +298,14 @@ impl GatewayCallbacks for StoreCallbacks {
             // 用两个**约定键名**而不是把整份配置摊给插件：插件只需要问它要
             // 的那两项，网关也只回答这两项。
             match key.as_str() {
+                "upstreamHeaders" if matches!(
+                    crate::server::core::providers::kind_from_id(&provider),
+                    Some(ProviderKind::ClineFree)
+                ) => {
+                    let overrides: std::collections::BTreeMap<_, _> =
+                        crate::server::config::cline_upstream_overrides().into_iter().collect();
+                    return Ok(serde_json::json!(overrides));
+                }
                 super::rpc_cache::SETTING_MODEL_CATALOG => {
                     return Ok(super::rpc_cache::snapshot(&provider)
                         .and_then(|list| serde_json::to_value(list).ok())
@@ -323,7 +328,14 @@ impl GatewayCallbacks for StoreCallbacks {
                 }
                 _ => {}
             }
-            let path = plugin_settings_key(&provider, &key);
+            if let Some(source_id) = super::provider_settings::upstream_source(&provider, &key) {
+                return Ok(crate::server::core::upstream_versions::cached_version(&source_id)
+                    .map(serde_json::Value::String)
+                    .unwrap_or(serde_json::Value::Null));
+            }
+            let owner = super::provider_settings::storage_provider(&provider, &key);
+            self.check_provider(&owner)?;
+            let path = plugin_settings_key(&owner, &key);
             let value = crate::server::config::with_raw(|raw| raw.get(&path).cloned())
                 .flatten()
                 .unwrap_or(serde_json::Value::Null);
@@ -379,14 +391,26 @@ fn plugin_settings_key(provider: &str, key: &str) -> String {
 pub async fn start(store: AccountStore) -> Option<Arc<Host>> {
     let registry_file = PackRegistry::load();
     let owners = super::ownership::owners(&registry_file);
-    let mut first = None;
-    for pack in registry_file.packs.iter().filter(|pack| pack.enabled) {
-        if let Some(host) = start_pack(store.clone(), pack, &owners).await {
-            if first.is_none() {
-                first = Some(host);
+    super::startup::configure_packs(&registry_file);
+    let packs = async {
+        let mut jobs = Vec::new();
+        for (index, pack) in registry_file.packs.iter().enumerate().filter(|(_, pack)| pack.enabled) {
+            let store = store.clone();
+            let owners = &owners;
+            jobs.push(async move { (index, start_pack_tracked(store, pack, owners, None).await) });
+        }
+        let mut loading = stream::iter(jobs).buffer_unordered(4);
+        let mut first: Option<(usize, Arc<Host>)> = None;
+        while let Some((index, result)) = loading.next().await {
+            if let Some((host, _)) = result {
+                if first.as_ref().is_none_or(|(previous, _)| index < *previous) {
+                    first = Some((index, host));
+                }
             }
         }
-    }
+        first.map(|(_, host)| host)
+    };
+    let (first, scripts) = tokio::join!(packs, super::script::start(store.clone()));
     if first.is_some() {
         crate::server::core::providers::adapter::restore_cached_catalogs();
         if crate::server::core::checkin_schedules::extend_plugin_providers_once() {
@@ -394,36 +418,72 @@ pub async fn start(store: AccountStore) -> Option<Arc<Host>> {
         }
         super::schedules::wake();
     }
-    if let Err(error) = super::script::start(store).await {
+    if let Err(error) = scripts {
         logging::log("[Plugin]", &format!("脚本插件启动失败：{error}"));
     }
     first.or_else(super::script::host)
 }
 
-pub(super) async fn start_pack(
+pub(super) async fn start_pack_with_source(
     store: AccountStore,
     pack: &install::InstalledPack,
     owners: &std::collections::BTreeMap<String, String>,
-) -> Option<Arc<Host>> {
+    source: Option<super::packages::provenance::StartSource>,
+) -> Option<(Arc<Host>, Option<super::packages::provenance::StartReceipt>)> {
+    super::startup::configure_packs(&PackRegistry::load());
+    start_pack_tracked(store, pack, owners, source).await
+}
+
+async fn start_pack_tracked(
+    store: AccountStore,
+    pack: &install::InstalledPack,
+    owners: &std::collections::BTreeMap<String, String>,
+    source: Option<super::packages::provenance::StartSource>,
+) -> Option<(Arc<Host>, Option<super::packages::provenance::StartReceipt>)> {
+    let loading = super::startup::begin(vec![pack.id.clone()], super::startup::Phase::Starting);
+    if let Some(reason) = super::ownership::unavailable_reason(pack) {
+        loading.block(&reason);
+        return None;
+    }
+    let mut claim: Option<super::packages::provenance::StartClaim> = None;
+    match start_pack_inner(store, pack, owners, &loading.attempt, source, &mut claim).await {
+        Ok(host) => {
+            let receipt = claim.and_then(|claim| claim.observe_loaded());
+            loading.finish();
+            crate::server::core::upstream_versions::wake();
+            Some((host, receipt))
+        }
+        Err(error) => { loading.fail(&error); None }
+    }
+}
+
+async fn start_pack_inner(
+    store: AccountStore,
+    pack: &install::InstalledPack,
+    owners: &std::collections::BTreeMap<String, String>,
+    attempt: &super::startup::Attempt,
+    source: Option<super::packages::provenance::StartSource>,
+    start_claim: &mut Option<super::packages::provenance::StartClaim>,
+) -> Result<Arc<Host>, String> {
     // 入口路径与清单都在版本目录里。清单读不出来不致命 —— 入口路径注册表里
     // 也有一份（`InstalledPack::entry`），但**必须**复核协议版本，否则一个
     // 旧版插件会在握手时被当成新版用。
-    if let Some(reason) = super::compatibility::version_error(&pack.id, &pack.version) {
+    if let Some(reason) = super::compatibility::installed_error(pack) {
         logging::log("[Plugin]", &reason);
-        return None;
+        return Err(reason);
     }
     let dir = install::plugins_dir().join(&pack.id).join(&pack.version);
     let manifest = match install::read_manifest(&dir) {
         Ok(manifest) => {
             if let Err(reason) = install::validate_manifest(&manifest, proto::PROTOCOL_VERSION) {
                 logging::log("Plugin", &format!("插件包「{}」不可用：{reason}", pack.id));
-                return None;
+                return Err(reason);
             }
             Some(manifest)
         }
         Err(reason) => {
             logging::log("Plugin", &format!("插件包「{}」清单读不出来：{reason}", pack.id));
-            return None;
+            return Err(reason);
         }
     };
 
@@ -433,25 +493,33 @@ pub(super) async fn start_pack(
     // 也选对文件；注册表那条是清单读不到时的退路。
     let entry = manifest
         .as_ref()
-        .and_then(|manifest| install::entry_for_target(manifest, &super::rpc::target_triple()))
-        .unwrap_or_else(|| pack.entry.clone());
+        .and_then(|manifest| install::entry_for_target(manifest, &super::wasm::manifest::TARGET))
+        .ok_or_else(|| super::support::LEGACY_REASON.to_string())?;
     let exe = dir.join(&entry);
     if !exe.exists() {
-        logging::log(
-            "Plugin",
-            &format!("插件入口不存在（{}），跳过", exe.display()),
-        );
-        return None;
+        return Err(format!("插件入口不存在（{}）", exe.display()));
     }
-    if let Err(reason) = super::packages::ensure_entry_executable(&exe) {
-        logging::log("Plugin", &format!("插件包「{}」不可用：{reason}", pack.id));
-        return None;
+    let wasm = match manifest.as_ref().map(|manifest| super::wasm::manifest::read(&dir, manifest)).transpose() {
+        Ok(wasm) => wasm.flatten(),
+        Err(reason) => { logging::log("Plugin", &format!("插件包「{}」不可用：{reason}", pack.id)); return Err(reason); }
+    };
+    if wasm.as_ref().is_some_and(|options| crate::server::core::providers::availability::is_suspended(&options.provider)) {
+        return Err(format!("提供商 {} 当前已暂停开放，未启动该 Wasm 插件", wasm.as_ref().map(|options| options.provider.as_str()).unwrap_or("")));
     }
+    if let Some(manifest) = &manifest {
+        let (signature, problem) = install::verify_signature(&dir, manifest, &super::host_target());
+        if signature == install::SignatureState::Invalid || pack.signed && !signature.is_signed() {
+            return Err(format!("插件包「{}」完整性复核失败：{}", pack.id, problem.unwrap_or_default()));
+        }
+    }
+    if wasm.is_none() { return Err(super::support::LEGACY_REASON.to_string()); }
 
     let options = HostOptions {
+        wasm,
         cwd: exe.parent().map(std::path::Path::to_path_buf),
         data_dir: install::plugins_dir().join(&pack.id).display().to_string(),
         init_timeout: Duration::from_secs(30),
+        startup: Some(attempt.clone()),
         loopback_port: loopback_port(),
         ..HostOptions::new(exe)
     };
@@ -462,10 +530,19 @@ pub(super) async fn start_pack(
         .map(|(provider, _)| provider.clone())
         .collect();
     let callbacks = Arc::new(StoreCallbacks::for_providers(store, allowed));
-    let host = Arc::new(Host::new(options, callbacks));
+    let host = match source.filter(|source| source.matches_pack(pack)) {
+        Some(source) => {
+            let (host, claim) = source.new_host(options, callbacks);
+            *start_claim = claim;
+            host
+        }
+        None => Arc::new(Host::new(options, callbacks)),
+    };
+    attempt.attach(&host);
     super::runtime::install_pack(&pack.id, super::ownership::category(&dir), host.clone());
     match host.ensure().await {
         Ok(providers) => {
+            attempt.phase(super::startup::Phase::Registering);
             let enabled_ids: Vec<String> = providers.iter().map(|info| info.id.0.clone())
                 .filter(|id| !crate::server::core::providers::availability::is_suspended(id)
                     && owners.get(id).map(String::as_str) == Some(pack.id.as_str())
@@ -489,6 +566,12 @@ pub(super) async fn start_pack(
                     logging::log("Plugin", &format!("提供商 {id} 已被用户停用，跳过"));
                     continue;
                 }
+                if super::wasm::has_capability(&id, "tasks.v1") {
+                    if let Err(error) = super::wasm::tasks::load(&host, &id).await {
+                        logging::log("Plugin", &format!("{id} 任务声明无效：{error}"));
+                        return Err(format!("{id} 任务声明无效：{error}"));
+                    }
+                }
                 if !info.admin_panels.is_empty() {
                     super::schedules::load(&host, &id).await;
                 }
@@ -496,16 +579,17 @@ pub(super) async fn start_pack(
                 if let Some((models, at)) = super::rpc_cache::set_defaults(&id, info.default_models.clone()) {
                     restored.push(format!("{id}（{models} 个，{}）", crate::server::core::providers::catalog_cache::age_text(at)));
                 }
+                if super::wasm::catalog::enabled(&id) { super::wasm::catalog::rebuild(&id); }
                 let mut adapter = RpcAdapter::new(id.clone(), kind, host.clone(), info);
-                adapter.load_image_capability().await;
+                adapter.load_capabilities().await;
                 adapters.push((id.clone(), Arc::new(adapter)));
                 loaded.push(id);
             }
-            if !host.ready() { return None; }
+            if !host.ready() { return Err("插件在完成登记前已退出".into()); }
             registry::stage_all(adapters);
             let count = loaded.len();
             super::runtime::set_providers(&pack.id, loaded);
-            logging::log(
+            logging::console_line(
                 "Plugin",
                 &format!("插件包「{}」v{} 已加载，{} 家提供商可用", pack.id, pack.version, count),
             );
@@ -515,11 +599,11 @@ pub(super) async fn start_pack(
                     restored.len(), restored.join("、"),
                 ));
             }
-            Some(host)
+            Ok(host)
         }
         Err(reason) => {
             logging::log("Plugin", &format!("插件包「{}」启动失败：{reason}", pack.id));
-            None
+            Err(reason)
         }
     }
 }
@@ -539,6 +623,8 @@ pub async fn reload(store: AccountStore) -> Option<Arc<Host>> {
             logging::log("[Plugin]", &format!("插件包「{id}」仍有任务，未执行重载"));
             continue;
         };
+        // 仅重载入口持这一轮票据；不套入已有安装事务，停止/启动失败也不恢复旧来源。
+        let _change = super::packages::provenance::begin_scope_change(&scope.packs, &id);
         if let Err(error) = scope.stop().await {
             logging::log("[Plugin]", &error);
             continue;
@@ -565,7 +651,7 @@ pub fn set_loopback_port(port: u16) {
 }
 
 /// 取网关监听端口（未写入时为 `0`，插件据此走「拿不到回调地址」分支）。
-pub(super) fn loopback_port() -> u16 {
+pub(crate) fn loopback_port() -> u16 {
     LOOPBACK_PORT.get().copied().unwrap_or(0)
 }
 
@@ -591,9 +677,12 @@ fn plugin_kind(id: &str) -> ProviderKind {
 /// 而它后面还有一串「日志库初始化」之类的启动动作 —— 让它们等一个可选
 /// 组件是没道理的。
 pub fn spawn(store: AccountStore) {
+    super::startup::initialize();
     crate::spawn_task(async move {
         let _guard = super::operations::mutation_guard().await;
-        let _ = start(store).await;
+        let _ = start(store.clone()).await;
+        super::startup::finish_boot();
+        super::wasm::tasks::spawn(store);
         super::catalog::spawn();
     });
 }

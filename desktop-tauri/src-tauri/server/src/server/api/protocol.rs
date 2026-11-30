@@ -1,30 +1,6 @@
-//! 对话链路的另外两条协议入口（对照 `/v1/chat/completions` 实现）。
-//!
-//!   POST /v1/responses   Responses API（OpenAI 新协议；Codex 等客户端在用）
-//!   POST /v1/messages    Anthropic Messages API（Claude Code 等客户端在用）
-//!
-//! ── 这两个入口做什么 ────────────────────────────────────────
-//! 两者都是**薄壳**：把下游协议的请求翻译成 Chat Completions，交给与
-//! `/v1/chat/completions` **完全相同**的转发链路（模型解析、账号选路、轮换、
-//! 脱敏、记账都不重写），再把回程翻译回下游协议。翻译规则在
-//! `core::protocol` 里，公共管道在 `api::pipeline` 里 —— 本文件只负责
-//! 「HTTP 层」：取 body、调管道、按协议形态写响应。
-//!
-//! ── 为什么不做成「每家适配器各支持两套协议」──────────────────
-//! 见 `core::protocol` 模块头的完整论证。一句话：本项目所有上游经适配器层
-//! 已归一为 Chat，所以在出入口转换一次（2 套）远优于在 6 家适配器里各写
-//! （12 套），且新增上游时不必再补转换。
-//!
-//! ── 非流式请求为什么也让上游走流式 ──────────────────────────
-//! 各家上游的流式接口才是完整能力（非流式在部分上游上是「聚合后再返回」的
-//! 兼容层）。所以即使下游要非流式，我们也以 `stream:true` 请求上游，
-//! 收完后聚合成本协议的 JSON —— 与 `/v1/chat/completions` 的非流式路径同一做法。
-//! 为此，送给转发层的 body 里 `stream` 恒为 true，而「下游要不要流式」
-//! 由各 handler 自己记住（`ForwardRequest.stream` 传的仍是下游的意愿，
-//! 因为它还决定上游聚合/透传的分支，见 `provider_loop` 的 `ctx.stream`）。
-//!
-//! ── 硬约束 ──────────────────────────────────────────────────
-//! release 是 `panic=abort`：零 unwrap/expect/panic。
+//! Responses 与 Anthropic 入口共用选路、鉴权和记账。
+//! 原生请求与 Chat 路由投影分开保存：自定义上游协议相同时双向原生转发，
+//! 其余上游沿用 Chat 转换链。只有转换链统一请求流式并在本地聚合。
 
 use std::sync::Arc;
 
@@ -35,8 +11,11 @@ use axum::response::Response;
 use serde_json::{json, Value};
 
 use crate::server::core::compact_routing::{self, RequestFormat};
+use crate::server::core::title_routing;
 use crate::server::core::key_scope::KeyScope;
-use crate::server::core::protocol::{anthropic, responses};
+use crate::server::core::protocol::{anthropic, responses, native::{NativeRequest, WireProtocol}};
+
+pub(super) mod native_response;
 use crate::server::core::upstream::cancellation;
 use crate::server::core::upstream::continuation::{self, Continuation};
 use crate::server::core::upstream::usage::RequestTelemetry;
@@ -60,13 +39,14 @@ fn parse_object(
     state: &ServerState,
     started_at: i64,
     path: &str,
+    client_protocol: &str,
     body: &Bytes,
     source: &crate::server::request_stats::RequestSource,
 ) -> Result<Value, Response> {
     let parsed = serde_json::from_slice::<Value>(body).ok();
     let Some(payload) = parsed.filter(Value::is_object) else {
         let error = GatewayError::bad_request("请求体必须是 JSON 对象");
-        record_early_failure(state, started_at, "", "", source, &error);
+        record_early_failure(state, started_at, "", "", client_protocol, source, &error);
         logging::verbose("[Model]", &format!("← POST {path} 请求体不是 JSON 对象"));
         return Err(error.payload_response());
     };
@@ -87,6 +67,7 @@ fn parse_object(
 async fn forward_chat(
     state: &ServerState,
     payload: Value,
+    native: NativeRequest,
     client_headers: &HeaderMap,
     stream: bool,
     dedupe_key: String,
@@ -109,7 +90,7 @@ async fn forward_chat(
     });
     let outcome = state
         .upstream()
-        .forward(ForwardRequest {
+        .forward_native(ForwardRequest {
             body: payload,
             stream,
             dedupe_key,
@@ -122,12 +103,16 @@ async fn forward_chat(
             // 是模型测试的直达跳，见 `ForwardRequest` 的说明）
             ignore_model_gate: false,
             proxy_override: None,
-        })
+        }, native)
         .await;
     // 续写包装：流式在下游状态机接手之前把整条流换掉（终止帧必须在
     // `ResponsesStream` / `AnthropicStream` 看到它之前就压住，否则机器会提前
     // 收尾、后续轮的内容整段被丢）；非流式则在这里把聚合体问完整。
     match (continuation, outcome) {
+        (Some(context), Ok(ForwardOutcome::Native(response))) => {
+            context.telemetry.note_attempt_notice("同协议原生转发不自动拼接续写，保留上游原始结束原因与签名");
+            Ok(ForwardOutcome::Native(response))
+        }
         (Some(context), Ok(ForwardOutcome::Stream { status, stream })) => {
             Ok(ForwardOutcome::Stream { status, stream: context.stream(stream) })
         }
@@ -149,6 +134,7 @@ pub async fn responses_endpoint(
     // `Extension<_>` —— 后者在免鉴权模式下取不到会直接拒绝请求。
     key_scope: Option<Extension<KeyScope>>,
     key_identity: Option<Extension<crate::server::request_stats::ApiKeyIdentity>>,
+    key_source: Option<Extension<Arc<crate::server::config::model_key_source::Source>>>,
     body: Bytes,
 ) -> Response {
     let scope = key_scope.map(|Extension(scope)| scope);
@@ -159,12 +145,19 @@ pub async fn responses_endpoint(
     let reasoning_collapse = source.behavior_client == crate::server::core::client::CLIENT_CODEX
         && config::third_party_reasoning_collapse();
     let path = "/v1/responses";
-    let raw = match parse_object(&state, started_at, path, &body, &source) {
+    let raw = match parse_object(&state, started_at, path, "responses", &body, &source) {
         Ok(value) => value,
         Err(response) => return response,
     };
     // 协议翻译前识别，保留原始文本块边界。
     let compact_client = compact_routing::client_for_request(&source.behavior_client, &raw, RequestFormat::Responses);
+    // 标题请求在原始体上判（Responses 的 input 数组形态），且只在不命中压缩时判。
+    let special = if compact_client.is_some() {
+        super::request_prepare::SpecialRoute::compact(compact_client)
+    } else {
+        super::request_prepare::SpecialRoute::title(title_routing::client_for_request(
+            &source.behavior_client, &headers, &raw, true))
+    };
     // 原始请求体留一份：回程要用它回显请求侧字段（instructions / tools / …），
     // 而下面会把 payload 改写成 Chat 形态
     let original = raw.clone();
@@ -174,12 +167,12 @@ pub async fn responses_endpoint(
     let client_reasoning = pipeline::client_reasoning_of(&raw);
     let stream = raw.get("stream").and_then(Value::as_bool).unwrap_or(false);
 
-    // 协议翻译（有状态字段在这里被拒）
-    let mut chat_body = match responses::chat_from_responses(&raw) {
+    // Chat 投影服务选路与跨协议出口，原生请求另行保留。
+    let (native, mut chat_body) = match NativeRequest::prepare(WireProtocol::Responses, raw.clone()) {
         Ok(body) => body,
         Err(message) => {
             let error = GatewayError::bad_request(message);
-            record_early_failure(&state, started_at, &pipeline::model_field_text(&raw), &client_reasoning, &source, &error);
+            record_early_failure(&state, started_at, &pipeline::model_field_text(&raw), &client_reasoning, "responses", &source, &error);
             return error.payload_response();
         }
     };
@@ -189,16 +182,16 @@ pub async fn responses_endpoint(
         .unwrap_or(false)
     {
         let error = GatewayError::bad_request("input 必须能转换成对话消息");
-        record_early_failure(&state, started_at, "", &client_reasoning, &source, &error);
+        record_early_failure(&state, started_at, "", &client_reasoning, "responses", &source, &error);
         return error.payload_response();
     }
 
     // 模型解析走公共管道（默认模型回落 / 别名映射 / 目录校验）。
     // 第三参是这把 Key 的可用模型白名单（None = 不限制），同 /v1/chat/completions
-    let requested_model = match super::request_prepare::resolve_client_model(&state, &mut chat_body, scope.as_ref(), compact_client).await {
+    let requested_model = match super::request_prepare::resolve_client_model(&state, &mut chat_body, scope.as_ref(), special).await {
         Ok(model) => model,
         Err(error) => {
-            record_early_failure(&state, started_at, &pipeline::model_field_text(&raw), &client_reasoning, &source, &error);
+            record_early_failure(&state, started_at, &pipeline::model_field_text(&raw), &client_reasoning, "responses", &source, &error);
             return error.payload_response();
         }
     };
@@ -221,12 +214,14 @@ pub async fn responses_endpoint(
     // 模型那一半已在上面判过（分工见 forward_chat 的说明）。
     // telemetry 在这里创建（不再由 forward_chat 代建）：进行中行要在
     // 转发开始前插入，见下方 record_started。
+let telemetry = Arc::new(RequestTelemetry::with_model_key(key_source.map(|Extension(source)| source)));
     let telemetry = Arc::new(RequestTelemetry::with_id());
     // 命中的网关 Key 身份（schema v17）：挂到 telemetry 旁路，记账点从快照里读
     if let Some(scope) = scope.as_ref() {
         telemetry.set_key(scope.key_id(), scope.key_name());
     }
     let client_model = pipeline::model_field_text(&raw);
+    telemetry.capture_prompt_request(&source, &client_model);
     // 「进行中」行（与 /v1/chat/completions 同一处时点：模型解析成功、
     // 转发开始前；生命周期见 `RequestStats::record_started`）
     let telemetry_id = telemetry.snapshot().id;
@@ -237,6 +232,7 @@ pub async fn responses_endpoint(
         &requested_model,
         &client_model,
         &client_reasoning,
+        "responses",
         &source,
         false,
     ).await;
@@ -263,6 +259,7 @@ pub async fn responses_endpoint(
         forward_chat(
             &forward_state,
             chat_body,
+            native,
             &forward_headers,
             stream,
             dedupe_key,
@@ -285,6 +282,7 @@ pub async fn responses_endpoint(
                     model: requested_model.clone(),
                     client_model: client_model.clone(),
                     client_reasoning: client_reasoning.clone(),
+                    client_protocol: "responses".to_string(),
                     status: 200,
                     raw_request: raw_request.clone(),
                     raw_response: None,
@@ -316,6 +314,7 @@ pub async fn responses_endpoint(
         // 下游原始名取自客户端原始请求体（转换前的 model 字段）
         client_model,
         client_reasoning,
+        client_protocol: "responses".to_string(),
         status: 200,
         // 下游原始请求体：客户端发来的那一份（协议翻译前）——仅调试模式
         // 开启时采集（`capture_raw_body`）。响应侧非流式在聚合完成后补，
@@ -328,7 +327,17 @@ pub async fn responses_endpoint(
         source: source.clone(),
     };
 
+    let outcome = match pipeline::catpaw_output::converted_outcome(outcome, &context.telemetry,
+        &original, &requested_model, stream, true, reasoning_collapse).await {
+        Ok(outcome) => outcome,
+        Err(response) => {
+            pipeline::record_entry(&RecordContext { status: i64::from(response.status().as_u16()), ..context }, None);
+            guard.complete();
+            return response;
+        }
+    };
     match outcome {
+        Ok(ForwardOutcome::Native(response)) => native_response::respond(response, context, &mut guard),
         Ok(ForwardOutcome::Stream { status, stream: source }) => {
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
             let model = requested_model.clone();
@@ -388,10 +397,15 @@ pub async fn responses_endpoint(
             // （见 `api::chat` 同名分支的说明）。
             logging::console_line("[Model]", &format!("❌ {message}"));
             let response = error_response(context, &error, |status, error| {
+                if let Some(response) = native_response::error_response(WireProtocol::Responses, status, error) { return response; }
                 let code = anthropic::responses_error_code(status);
-                GatewayError::with_status(i32::from(status), error.message.clone())
+                let mut mapped = GatewayError::with_status(i32::from(status), error.message.clone())
                     .with_code(code)
-                    .payload_response()
+                    .with_optional_reason(error.reason.clone());
+                if let Some(seconds) = error.retry_after_secs {
+                    mapped = mapped.with_retry_after_seconds(seconds);
+                }
+                mapped.payload_response()
             });
             // 记账已完成（含手动终止的 408）：解除兜底并注销令牌
             guard.complete();
@@ -409,6 +423,7 @@ pub async fn messages_endpoint(
     // R9：同 responses_endpoint（`Option` + 取不到 = 不限制）
     key_scope: Option<Extension<KeyScope>>,
     key_identity: Option<Extension<crate::server::request_stats::ApiKeyIdentity>>,
+    key_source: Option<Extension<Arc<crate::server::config::model_key_source::Source>>>,
     body: Bytes,
 ) -> Response {
     let scope = key_scope.map(|Extension(scope)| scope);
@@ -416,19 +431,26 @@ pub async fn messages_endpoint(
     // 请求来源客户端（UA 识别，见 `core::client`）：早失败路径与收尾记账共用
     let source = pipeline::request_source(&headers, key_identity);
     let path = "/v1/messages";
-    let raw = match parse_object(&state, started_at, path, &body, &source) {
+    let raw = match parse_object(&state, started_at, path, "anthropic", &body, &source) {
         Ok(value) => value,
         Err(response) => return response,
     };
     let stream = raw.get("stream").and_then(Value::as_bool).unwrap_or(false);
 
     let compact_client = compact_routing::client_for_request(&source.behavior_client, &raw, RequestFormat::Anthropic);
+    // 标题请求在原始体上判（Anthropic 的 content 块形态），只在不命中压缩时判。
+    let special = if compact_client.is_some() {
+        super::request_prepare::SpecialRoute::compact(compact_client)
+    } else {
+        super::request_prepare::SpecialRoute::title(title_routing::client_for_request(
+            &source.behavior_client, &headers, &raw, false))
+    };
     // 协议翻译
-    let mut chat_body = match anthropic::chat_from_anthropic(&raw) {
+    let (native, mut chat_body) = match NativeRequest::prepare(WireProtocol::Anthropic, raw.clone()) {
         Ok(body) => body,
         Err(message) => {
             let error = GatewayError::bad_request(message);
-            record_early_failure(&state, started_at, &pipeline::model_field_text(&raw), "", &source, &error);
+            record_early_failure(&state, started_at, &pipeline::model_field_text(&raw), "", "anthropic", &source, &error);
             return anthropic_error_response(&error);
         }
     };
@@ -436,10 +458,10 @@ pub async fn messages_endpoint(
     // 下游等级从**翻译后的 chat 体**读：Anthropic 的 thinking/output_config →
     // reasoning_effort 是网关自己的映射（anthropic_effort），比通用并集链更准
     let client_reasoning = pipeline::client_reasoning_of(&chat_body);
-    let requested_model = match super::request_prepare::resolve_client_model(&state, &mut chat_body, scope.as_ref(), compact_client).await {
+    let requested_model = match super::request_prepare::resolve_client_model(&state, &mut chat_body, scope.as_ref(), special).await {
         Ok(model) => model,
         Err(error) => {
-            record_early_failure(&state, started_at, &pipeline::model_field_text(&raw), &client_reasoning, &source, &error);
+            record_early_failure(&state, started_at, &pipeline::model_field_text(&raw), &client_reasoning, "anthropic", &source, &error);
             return anthropic_error_response(&error);
         }
     };
@@ -461,12 +483,14 @@ pub async fn messages_endpoint(
     // 模型那一半已在上面判过（分工见 forward_chat 的说明）。
     // telemetry 在这里创建（与 responses_endpoint 同理：进行中行要在
     // 转发开始前插入）
+let telemetry = Arc::new(RequestTelemetry::with_model_key(key_source.map(|Extension(source)| source)));
     let telemetry = Arc::new(RequestTelemetry::with_id());
     // 命中的网关 Key 身份（schema v17）：挂到 telemetry 旁路，记账点从快照里读
     if let Some(scope) = scope.as_ref() {
         telemetry.set_key(scope.key_id(), scope.key_name());
     }
     let client_model = pipeline::model_field_text(&raw);
+    telemetry.capture_prompt_request(&source, &client_model);
     // 流式 `message_start` 的输入锚点：上游 usage 要等流末尾那帧才到，先按
     // 请求体估算一个（口径同 `/v1/messages/count_tokens`，见 issue #437）。
     // 必须在这里算 —— `chat_body` 下面会被 move 进 `forward_chat`。
@@ -481,6 +505,7 @@ pub async fn messages_endpoint(
         &requested_model,
         &client_model,
         &client_reasoning,
+        "anthropic",
         &source,
         false,
     ).await;
@@ -507,6 +532,7 @@ pub async fn messages_endpoint(
         forward_chat(
             &forward_state,
             chat_body,
+            native,
             &forward_headers,
             stream,
             dedupe_key,
@@ -529,6 +555,7 @@ pub async fn messages_endpoint(
                     model: requested_model.clone(),
                     client_model: client_model.clone(),
                     client_reasoning: client_reasoning.clone(),
+                    client_protocol: "anthropic".to_string(),
                     status: 200,
                     raw_request: raw_request.clone(),
                     raw_response: None,
@@ -559,6 +586,7 @@ pub async fn messages_endpoint(
         // 下游原始名取自客户端原始请求体（转换前的 model 字段）
         client_model,
         client_reasoning,
+        client_protocol: "anthropic".to_string(),
         status: 200,
         // 下游原始请求体：客户端发来的那一份（协议翻译前）——仅调试模式
         // 开启时采集（`capture_raw_body`）。响应侧非流式在聚合完成后补，
@@ -571,7 +599,17 @@ pub async fn messages_endpoint(
         source: source.clone(),
     };
 
+    let outcome = match pipeline::catpaw_output::converted_outcome(outcome, &context.telemetry,
+        &raw, &requested_model, stream, false, false).await {
+        Ok(outcome) => outcome,
+        Err(response) => {
+            pipeline::record_entry(&RecordContext { status: i64::from(response.status().as_u16()), ..context }, None);
+            guard.complete();
+            return response;
+        }
+    };
     match outcome {
+        Ok(ForwardOutcome::Native(response)) => native_response::respond(response, context, &mut guard),
         Ok(ForwardOutcome::Stream { status, stream: source }) => {
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
             let model = requested_model.clone();
@@ -620,7 +658,8 @@ pub async fn messages_endpoint(
             // （见 `api::chat` 同名分支的说明）。
             logging::console_line("[Model]", &format!("❌ {message}"));
             let response = error_response(context, &error, |status, error| {
-                anthropic_error_response_with_status(status, &error.message)
+                if let Some(response) = native_response::error_response(WireProtocol::Anthropic, status, error) { return response; }
+                anthropic_error_response_with_status(status, error)
             });
             // 记账已完成（含手动终止的 408）：解除兜底并注销令牌
             guard.complete();
@@ -652,18 +691,33 @@ async fn collect_stream(
 
 /// Anthropic 形态的错误响应（`{type:"error", error:{type, message}}`）
 fn anthropic_error_response(error: &GatewayError) -> Response {
-    anthropic_error_response_with_status(error.http_status().as_u16(), &error.message)
+    anthropic_error_response_with_status(error.http_status().as_u16(), error)
 }
 
-fn anthropic_error_response_with_status(status: u16, message: &str) -> Response {
+fn anthropic_error_response_with_status(status: u16, error: &GatewayError) -> Response {
     let kind = anthropic::error_kind_for_status(status);
+    let mut detail = serde_json::Map::new();
+    detail.insert("type".to_string(), json!(kind));
+    detail.insert("message".to_string(), json!(error.message));
+    let retry_after = error.retry_after_secs.filter(|seconds| *seconds > 0);
+    if let Some(reason) = &error.reason {
+        detail.insert("reason".to_string(), json!(reason));
+        if let Some(seconds) = retry_after {
+            detail.insert("retry_after".to_string(), json!(seconds));
+        }
+    }
     let body = json!({
         "type": "error",
-        "error": { "type": kind, "message": message },
+        "error": Value::Object(detail),
     });
     let code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut response = json_response(body);
     *response.status_mut() = code;
+    if let Some(seconds) = retry_after {
+        if let Ok(value) = axum::http::HeaderValue::from_str(&seconds.to_string()) {
+            response.headers_mut().insert(axum::http::header::RETRY_AFTER, value);
+        }
+    }
     response
 }
 /// 慢分支：把转发结果变成 Responses 协议的下游字节流（`keepalive::Materialize` 实现）。
@@ -679,6 +733,32 @@ fn materialize_responses(
     request: &Value,
 ) -> keepalive::InnerStream {
     match outcome {
+        Ok(ForwardOutcome::Native(response)) => {
+            context.status = i64::from(response.status);
+            match response.body {
+                crate::server::core::upstream::native::NativeBody::Json(body) => {
+                    let payload = serde_json::to_string(&json!({ "response": body }))
+                        .unwrap_or_else(|_| "{}".to_string());
+                    let frames: Vec<Result<Bytes, std::io::Error>> = vec![Ok(Bytes::from(format!(
+                        "event: response.completed\ndata: {payload}\n\n"
+                    )))];
+                    pipeline::transformed_stream(
+                        Box::new(futures::stream::iter(frames)),
+                        context,
+                        pipeline::terminal::RESPONSES,
+                        |chunk| vec![Bytes::copy_from_slice(chunk)],
+                    )
+                }
+                crate::server::core::upstream::native::NativeBody::Stream(source) => {
+                    pipeline::transformed_stream(
+                        source,
+                        context,
+                        pipeline::terminal::RESPONSES,
+                        |chunk| vec![Bytes::copy_from_slice(chunk)],
+                    )
+                }
+            }
+        }
         Ok(ForwardOutcome::Stream { status, stream: source }) => {
             context.status = i64::from(status);
             let mut machine = responses::ResponsesStream::new(model, request, crate::server::config::third_party_reasoning_collapse());
@@ -735,6 +815,33 @@ fn materialize_anthropic(
     model: &str,
 ) -> keepalive::InnerStream {
     match outcome {
+        Ok(ForwardOutcome::Native(response)) => {
+            context.status = i64::from(response.status);
+            match response.body {
+                crate::server::core::upstream::native::NativeBody::Json(body) => {
+                    let payload = serde_json::to_string(&json!({ "message": body }))
+                        .unwrap_or_else(|_| "{}".to_string());
+                    let frames: Vec<Result<Bytes, std::io::Error>> = vec![
+                        Ok(Bytes::from(format!("event: message_start\ndata: {payload}\n\n"))),
+                        Ok(Bytes::from_static(b"event: message_stop\ndata: {}\n\n")),
+                    ];
+                    pipeline::transformed_stream(
+                        Box::new(futures::stream::iter(frames)),
+                        context,
+                        pipeline::terminal::ANTHROPIC,
+                        |chunk| vec![Bytes::copy_from_slice(chunk)],
+                    )
+                }
+                crate::server::core::upstream::native::NativeBody::Stream(source) => {
+                    pipeline::transformed_stream(
+                        source,
+                        context,
+                        pipeline::terminal::ANTHROPIC,
+                        |chunk| vec![Bytes::copy_from_slice(chunk)],
+                    )
+                }
+            }
+        }
         Ok(ForwardOutcome::Stream { status, stream: source }) => {
             context.status = i64::from(status);
             let mut machine = anthropic::AnthropicStream::new(model, None);

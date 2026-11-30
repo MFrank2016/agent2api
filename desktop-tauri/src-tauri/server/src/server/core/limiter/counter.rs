@@ -8,6 +8,10 @@ use crate::server::{db::Db, logging};
 
 use super::types::*;
 
+#[cfg(test)]
+#[path = "counter_tests.rs"]
+mod tests;
+
 static DB: OnceLock<Option<Db>> = OnceLock::new();
 
 #[derive(Clone, Debug, Default)]
@@ -105,6 +109,18 @@ pub fn facts() -> Facts {
     let now = logging::now_ms();
     for count in facts.values_mut() { count.advance(now); }
     facts.clone()
+}
+
+pub(crate) fn next_change(now: i64) -> Option<i64> {
+    let facts = slot().lock().ok()?;
+    facts.values().flat_map(|count| {
+        if count.window.reset == Reset::Rolling {
+            count.events.iter().map(|event| event.ts.saturating_add(count.window.seconds.saturating_mul(1000)).saturating_add(1))
+                .filter(|at| *at > now).min()
+        } else {
+            (count.end > now).then_some(count.end)
+        }
+    }).min()
 }
 
 pub fn invalidate() { if let Ok(mut facts) = slot().lock() { facts.clear(); } }
@@ -280,4 +296,5 @@ pub(crate) fn update_facts(
             count.add(Event { ts, model: model.to_string(), tokens: tokens.max(0), requests: 1 });
         }
     }
+    crate::server::core::panel_events::notify(crate::server::core::panel_events::Change::Usage);
 }

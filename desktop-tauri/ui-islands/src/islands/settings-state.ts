@@ -31,7 +31,7 @@
  */
 
 import * as React from "react";
-import { accountImportNotice } from '../../../ui-shared/account-import-result';
+import { accountImportNotice } from "../../../ui-shared/account-import-result";
 import {
   CATEGORIES,
   CAPTCHA_POOL_FIELDS,
@@ -71,7 +71,15 @@ import {
   type SanitizePatch,
   type SanitizeState,
 } from "./settings-sanitize-model";
+import {
+  INITIAL_PRIVACY,
+  privacyStateFrom,
+  type PrivacyPatch,
+  type PrivacyPreviewResult,
+  type PrivacyState,
+} from "./settings-privacy-model";
 import { t } from "../i18n";
+import { loadPricingSettings } from "./model-pricing";
 import {
   retentionSavedMessage,
   retentionShrinkHead,
@@ -100,6 +108,7 @@ export type BusyScope =
   | "routing"
   | "debug"
   | "sanitize"
+  | "privacy"
   | "masking"
   | "thinkStrip"
   | "providerOptions"
@@ -136,6 +145,8 @@ export type AppState = {
   lanPanel: boolean;
   /** 轻量模式：关窗销毁界面进程（释放 WebView2 内存），托盘按需重建 */
   lightweightMode: boolean;
+  /** 硬件加速（关闭后需重启生效） */
+  hardwareAcceleration: boolean;
   /** 本机在局域网里的 IP（查不到为 null，地址展示退化为占位符） */
   lanIp: string | null;
   /** 网关端口（0 = 还没查到），拼局域网地址用 */
@@ -206,7 +217,7 @@ export type ProviderOptionsState = {
 };
 
 /** 第三方模型回答完自动折叠过程开关 */
-export type ReasoningCollapseState = { status: LoadStatus; on: boolean }
+export type ReasoningCollapseState = { status: LoadStatus; on: boolean };
 
 /**
  * 会话图片压缩：一个开关 + 三项参数。`values` 为 null（loading / unavailable）
@@ -356,6 +367,7 @@ export type SettingsSnapshot = {
   routing: RoutingState;
   debug: DebugState;
   sanitize: SanitizeState;
+  privacy: PrivacyState;
   /** 可逆出站脱敏（密钥 / 个人信息 / 自定义词） */
   masking: MaskingState;
   /** 剥离响应开头思考标签（全局开关） */
@@ -494,6 +506,7 @@ const INITIAL: SettingsSnapshot = {
     lanAccess: false,
     lanPanel: false,
     lightweightMode: false,
+    hardwareAcceleration: true,
     lanIp: null,
     port: 0,
     adminRegistered: null,
@@ -523,6 +536,7 @@ const INITIAL: SettingsSnapshot = {
     words: [],
     saved: true,
   },
+  privacy: INITIAL_PRIVACY,
   thinkStrip: { status: "loading", on: false },
   providerOptions: { status: "loading", overrides: {} },
   developerRoleCompat: { status: "loading", on: false },
@@ -673,6 +687,16 @@ function endBusy(): void {
  * 那不该改用户手点的默认分类（写偏好的是 selectCategory）。
  */
 export function showCategory(category?: string | null): void {
+  // 「重试」分类已并入「路由 → 错误处理」：老 localStorage / 深链仍可能给 'retry'，
+  // 直接切到那一页并把错误处理面板打开，而不是回落到首项。
+  if (category === "retry") {
+    const app = (
+      window as unknown as { wbApp?: { showPage(page: string): void } }
+    ).wbApp;
+    app?.showPage("routing");
+    window.dispatchEvent(new Event("wb:routing-errors-open"));
+    return;
+  }
   const target = CATEGORIES.some((item) => item.id === category)
     ? String(category)
     : CATEGORIES[0].id;
@@ -731,7 +755,8 @@ export function renderSettings(data?: unknown): void {
     return;
   }
   const record = data as Record<string, unknown>;
-  // 主进程返回的字段一律按「严格 true」判定，缺字段时按关闭处理（与后端默认值一致）。
+  // 主进程返回的字段一律按「严格 true」判定，缺字段时按关闭处理（与后端默认值一致）；
+  // 硬件加速例外：缺字段按开启（旧后端没有这个键，不该把用户的面板画成「关」）。
   // lanIp / port / adminRegistered 是旁路读数，不在启动设置的响应里 —— 保留当前值。
   publishApp({
     status: "ready",
@@ -740,6 +765,7 @@ export function renderSettings(data?: unknown): void {
     lanAccess: record.lanAccess === true,
     lanPanel: record.lanPanel === true,
     lightweightMode: record.lightweightMode === true,
+    hardwareAcceleration: record.hardwareAcceleration !== false,
   });
 }
 
@@ -798,11 +824,12 @@ export async function saveToggle(
   const patch: AppSettings = {
     closeToTray: kind === "tray" ? next : previous.closeToTray,
     autostart: kind === "autostart" ? next : previous.autostart,
-    // 局域网访问归「局域网访问」面板管（它有自己的确认与重启流程），
+    // 网络访问归「网关 → 网络访问」面板管（它有自己的确认与重启流程），
     // 全量覆盖的 patch 里原样带上磁盘现值，避免把它悄悄抹掉
     lanAccess: previous.lanAccess,
     lanPanel: previous.lanPanel,
     lightweightMode: kind === "lightweight" ? next : previous.lightweightMode,
+    hardwareAcceleration: previous.hardwareAcceleration,
   };
   beginBusy("app");
   publishApp(patch);
@@ -882,7 +909,7 @@ export function resolveLanConfirm(accepted: boolean): void {
 async function proceedEnable(): Promise<void> {
   const api = shared().workbuddyDesktop;
   if (!api?.panelAdminStatus) {
-    toast(t("当前环境不支持局域网访问设置"), "err");
+    toast(t("当前环境不支持网络访问设置"), "err");
     return;
   }
   beginBusy("lan");
@@ -957,7 +984,7 @@ async function applyLan(enabled: boolean, panel: boolean): Promise<void> {
   if (busyScope) return;
   const api = shared().workbuddyDesktop;
   if (!api?.changeLanAccess) {
-    toast(t("当前环境不支持局域网访问设置"), "err");
+    toast(t("当前环境不支持网络访问设置"), "err");
     return;
   }
   beginBusy("lan");
@@ -1058,25 +1085,29 @@ export async function importAccounts(): Promise<void> {
       note: providerNote,
     });
 
-    const notice = accountImportNotice(result)
-    const message = failed || notice?.warning
-      ? t('导入完成：{summary}', { summary })
-      : t('✅ 导入完成：{summary}', { summary })
-    toast(notice ? `${message}\n${t(notice.text)}` : message, failed ? 'err' : notice?.warning ? 'warn' : 'ok')
+    const notice = accountImportNotice(result);
+    const message =
+      failed || notice?.warning
+        ? t("导入完成：{summary}", { summary })
+        : t("✅ 导入完成：{summary}", { summary });
+    toast(
+      notice ? `${message}\n${t(notice.text)}` : message,
+      failed ? "err" : notice?.warning ? "warn" : "ok",
+    );
     if (failed) {
       // 失败明细只列前 3 条，与账号页批量操作的展示密度保持一致；
-      // 定义警告（customProvider 标记）没有账号语义，展示时注明归属
-      const detail = errors
-        .slice(0, 3)
-        .map((item) => {
+      // 跳过项带 skipped 标记，不混入失败明细；定义警告注明归属
+      const failureItems = errors.filter(item => !item?.skipped)
+      const detail = failureItems.slice(0, 3)
+        .map(item => {
           const label = item?.customProvider
             ? t("自定义提供商 {id}", { id: item?.id || t("(无 id)") })
             : (item?.id ?? t("未知账号"));
           const message = item?.message ?? t("未知原因");
           return t("{label}（{message}）", { label, message });
         })
-        .join(t("；"));
-      publish({ ioFailure: { failed, detail, more: errors.length > 3 } });
+        .join(t('；'))
+      publish({ ioFailure: { failed, detail, more: failureItems.length > 3 } })
     }
 
     // 账号被改动（新增/更新）后让主界面立刻反映：账号列表、导航计数等；
@@ -2070,14 +2101,16 @@ export async function saveTimeoutField(
   await saveNumericField(timeoutsPanel, field, raw);
 }
 
-/* ─── 调试模式 / 指纹脱敏 ── */
+/* ─── 调试模式 / 关键词替换 ── */
 
-let debugRevision = 0
+let debugRevision = 0;
 
 export function renderDebug(data?: unknown): void {
   if (data === undefined) return;
-  const record = data && typeof data === "object" && !Array.isArray(data)
-    ? (data as Record<string, unknown>) : null;
+  const record =
+    data && typeof data === "object" && !Array.isArray(data)
+      ? (data as Record<string, unknown>)
+      : null;
   if (!record || typeof record.debugMode !== "boolean") {
     publish({ debug: { ...snapshot.debug, status: "unavailable" } });
     return;
@@ -2095,41 +2128,44 @@ export function renderDebug(data?: unknown): void {
 }
 
 async function readDebug(): Promise<void> {
-  const revision = ++debugRevision
+  const revision = ++debugRevision;
   try {
-    const data = await shared().workbuddyDesktop?.getDebug()
-    if (revision === debugRevision) renderDebug(data ?? null)
+    const data = await shared().workbuddyDesktop?.getDebug();
+    if (revision === debugRevision) renderDebug(data ?? null);
   } catch (error) {
-    if (revision !== debugRevision) return
+    if (revision !== debugRevision) return;
     console.warn("读取调试模式设置失败:", errorMessage(error));
     renderDebug(null);
   }
 }
 
 export async function loadDebug(): Promise<void> {
-  if (busyScope !== 'debug') await readDebug()
+  if (busyScope !== "debug") await readDebug();
 }
 
 export async function saveDebug(next: boolean): Promise<void> {
-  if (busyScope || snapshot.debug.status !== "ready") { repaint(); return }
+  if (busyScope || snapshot.debug.status !== "ready") {
+    repaint();
+    return;
+  }
   // 保存开始后，先前的读取结果不能覆盖新状态。
-  const previous = snapshot.debug
-  debugRevision += 1
+  const previous = snapshot.debug;
+  debugRevision += 1;
   beginBusy("debug");
   publish({ debug: { ...previous, on: next } });
   try {
-    const bridge = shared().workbuddyDesktop
-    if (!bridge?.saveDebug) throw new Error(t("主进程桥不可用"))
-    const saved = await bridge.saveDebug(next)
-    renderDebug(saved ?? null)
+    const bridge = shared().workbuddyDesktop;
+    if (!bridge?.saveDebug) throw new Error(t("主进程桥不可用"));
+    const saved = await bridge.saveDebug(next);
+    renderDebug(saved ?? null);
     if (snapshot.debug.status !== "ready" || snapshot.debug.on !== next) {
-      throw new Error(t("未能读取调试模式设置，请稍后重试"))
+      throw new Error(t("未能读取调试模式设置，请稍后重试"));
     }
     toast(next ? t("✅ 调试模式已开启") : t("✅ 调试模式已关闭"));
   } catch (error) {
     toast(t("保存失败：{message}", { message: errorMessage(error) }), "err");
-    publish({ debug: previous })
-    await readDebug()
+    publish({ debug: previous });
+    await readDebug();
   } finally {
     endBusy();
   }
@@ -2144,7 +2180,7 @@ async function loadSanitize(): Promise<void> {
   try {
     renderSanitize(await shared().workbuddyDesktop?.getSanitize());
   } catch (error) {
-    console.warn("读取出站指纹脱敏设置失败:", errorMessage(error));
+    console.warn("读取关键词替换设置失败:", errorMessage(error));
     renderSanitize(null);
   }
 }
@@ -2152,7 +2188,7 @@ async function loadSanitize(): Promise<void> {
 export async function saveSanitize(next: boolean): Promise<void> {
   await saveSanitizeConfig(
     { sanitizeBlacklistFingerprints: next },
-    next ? t("✅ 出站指纹脱敏已开启") : t("已关闭出站指纹脱敏"),
+    next ? t("✅ 关键词替换已开启") : t("已关闭关键词替换"),
   );
 }
 
@@ -2176,12 +2212,12 @@ export async function saveSanitizeConfig(
     const data = await api.saveSanitize(request);
     const state = sanitizeStateFrom(data, snapshot.sanitize);
     if (state.status !== "ready")
-      throw new Error(t("未能读取保存后的指纹脱敏设置"));
+      throw new Error(t("未能读取保存后的关键词替换设置"));
     publish({ sanitize: state });
     toast(
       state.saved
-        ? (message ?? t("✅ 指纹脱敏设置已保存"))
-        : t("指纹脱敏设置仅本次运行生效，写入数据库失败，请检查配置目录"),
+        ? (message ?? t("✅ 关键词替换设置已保存"))
+        : t("关键词替换设置仅本次运行生效，写入数据库失败，请检查配置目录"),
       state.saved ? "ok" : "err",
     );
     return true;
@@ -2437,6 +2473,72 @@ export async function saveProviderOption(
   }
 }
 
+/* ─── 隐私脱敏 ── */
+
+export function renderPrivacy(data?: unknown): void {
+  if (data === undefined) return
+  publish({ privacy: privacyStateFrom(data, snapshot.privacy) })
+}
+
+async function loadPrivacy(): Promise<void> {
+  try {
+    renderPrivacy(await shared().workbuddyDesktop?.getPrivacy?.())
+  } catch (error) {
+    console.warn('读取隐私脱敏设置失败:', errorMessage(error))
+    renderPrivacy(null)
+  }
+}
+
+export async function refreshPrivacy(): Promise<void> {
+  await loadPrivacy()
+  toast(t('隐私脱敏设置已刷新'))
+}
+
+export async function savePrivacyConfig(
+  patch: PrivacyPatch,
+  message?: string,
+): Promise<{ ok: boolean; error?: string }> {
+  if (busyScope) { repaint(); return { ok: false } }
+  beginBusy('privacy')
+  try {
+    const api = shared().workbuddyDesktop
+    if (!api?.savePrivacy) throw new Error(t('主进程桥不可用'))
+    const data = await api.savePrivacy(patch as Record<string, unknown>)
+    const state = privacyStateFrom(data, snapshot.privacy)
+    if (state.status !== 'ready') throw new Error(t('未能读取保存后的隐私脱敏设置'))
+    publish({ privacy: state })
+    toast(
+      state.saved
+        ? message ?? t('✅ 隐私脱敏设置已保存')
+        : t('隐私脱敏设置仅本次运行生效，写入数据库失败，请检查配置目录'),
+      state.saved ? 'ok' : 'err',
+    )
+    return { ok: true }
+  } catch (error) {
+    const detail = errorMessage(error)
+    toast(t('保存失败：{message}', { message: detail }), 'err')
+    return { ok: false, error: detail }
+  } finally {
+    endBusy()
+  }
+}
+
+export async function testPrivacyPreview(
+  text: string,
+  draftConfig: PrivacyPatch,
+): Promise<PrivacyPreviewResult> {
+  const api = shared().workbuddyDesktop
+  if (!api?.testPrivacy) throw new Error(t('主进程桥不可用'))
+  const res = await api.testPrivacy({
+    text,
+    config: draftConfig as Record<string, unknown>,
+  })
+  if (!res || typeof res !== 'object') {
+    throw new Error(t('模拟测试返回无效结果'))
+  }
+  return res as PrivacyPreviewResult
+}
+
 /* ─── 开发者角色兼容（developer 角色消息归一为 system）── */
 
 export function renderDeveloperRoleCompat(data?: unknown): void {
@@ -2488,37 +2590,54 @@ export async function saveDeveloperRoleCompat(next: boolean): Promise<void> {
 /* ─── 第三方模型回答完自动折叠过程（给 Responses 助手消息补阶段标记）── */
 
 export function renderReasoningCollapse(data?: unknown): void {
-  if (data === undefined) return
-  if (!data || typeof data !== 'object') {
-    publish({ reasoningCollapse: { status: 'unavailable', on: false } })
-    return
+  if (data === undefined) return;
+  if (!data || typeof data !== "object") {
+    publish({ reasoningCollapse: { status: "unavailable", on: false } });
+    return;
   }
-  const record = data as Record<string, unknown>
-  publish({ reasoningCollapse: { status: 'ready', on: record.thirdPartyReasoningCollapse === true } })
+  const record = data as Record<string, unknown>;
+  publish({
+    reasoningCollapse: {
+      status: "ready",
+      on: record.thirdPartyReasoningCollapse === true,
+    },
+  });
 }
 
 async function loadReasoningCollapse(): Promise<void> {
   try {
-    renderReasoningCollapse(await shared().workbuddyDesktop?.getReasoningCollapse())
+    renderReasoningCollapse(
+      await shared().workbuddyDesktop?.getReasoningCollapse(),
+    );
   } catch (error) {
-    console.warn('读取第三方模型回答完自动折叠过程设置失败:', errorMessage(error))
-    renderReasoningCollapse(null)
+    console.warn(
+      "读取第三方模型回答完自动折叠过程设置失败:",
+      errorMessage(error),
+    );
+    renderReasoningCollapse(null);
   }
 }
 
 export async function saveReasoningCollapse(next: boolean): Promise<void> {
-  if (busyScope) { repaint(); return }
-  beginBusy('reasoningCollapse')
-  publish({ reasoningCollapse: { status: 'ready', on: next } })
+  if (busyScope) {
+    repaint();
+    return;
+  }
+  beginBusy("reasoningCollapse");
+  publish({ reasoningCollapse: { status: "ready", on: next } });
   try {
-    const saved = await shared().workbuddyDesktop?.saveReasoningCollapse(next)
-    renderReasoningCollapse(saved)
-    toast(next ? t('✅ 第三方模型回答完自动折叠过程已开启') : t('已关闭第三方模型回答完自动折叠过程'))
+    const saved = await shared().workbuddyDesktop?.saveReasoningCollapse(next);
+    renderReasoningCollapse(saved);
+    toast(
+      next
+        ? t("✅ 第三方模型回答完自动折叠过程已开启")
+        : t("已关闭第三方模型回答完自动折叠过程"),
+    );
   } catch (error) {
-    toast(t('保存失败：{message}', { message: errorMessage(error) }), 'err')
-    await loadReasoningCollapse() // 回滚到后端的真实值
+    toast(t("保存失败：{message}", { message: errorMessage(error) }), "err");
+    await loadReasoningCollapse(); // 回滚到后端的真实值
   } finally {
-    endBusy()
+    endBusy();
   }
 }
 
@@ -2592,71 +2711,6 @@ export async function saveClineHeaders(
   } catch (error) {
     toast(t("保存失败：{message}", { message: errorMessage(error) }), "err");
     await loadClineHeaders(); // 回滚到后端的真实值
-  } finally {
-    endBusy();
-  }
-}
-
-/* ─── ZCode 客户端版本号（上游按它决定活动套餐下不下发）── */
-
-export function renderZcodeVersion(data?: unknown): void {
-  if (data === undefined) return;
-  if (!data || typeof data !== "object") {
-    publish({
-      zcodeVersion: { status: "unavailable", version: "", envOverride: "" },
-    });
-    return;
-  }
-  const source = data as { version?: unknown; envOverride?: unknown };
-  publish({
-    zcodeVersion: {
-      status: "ready",
-      version: typeof source.version === "string" ? source.version : "",
-      // null / 缺失统一成空串：视图层只需判「非空 = 环境变量压着」
-      envOverride:
-        typeof source.envOverride === "string" ? source.envOverride : "",
-    },
-  });
-}
-
-async function loadZcodeVersion(): Promise<void> {
-  try {
-    renderZcodeVersion(await shared().workbuddyDesktop?.getZcodeVersion());
-  } catch (error) {
-    console.warn("读取 ZCode 客户端版本号失败:", errorMessage(error));
-    renderZcodeVersion(null);
-  }
-}
-
-export async function refreshZcodeVersion(): Promise<void> {
-  await loadZcodeVersion();
-  toast(t("ZCode 版本号已刷新"));
-}
-
-/**
- * 保存版本号（空串 = 清空覆盖、回落插件内置默认值）。
- *
- * 后端只校验长度与字符集，**不校验「这个版本存在」** —— 上游的版本号对我们
- * 是黑盒。填错的表现是「还是探不到套餐」，所以保存后如实回读后端值，
- * 让用户看到落库的到底是什么。
- */
-export async function saveZcodeVersion(version: string): Promise<void> {
-  if (busyScope) {
-    repaint();
-    return;
-  }
-  beginBusy("zcodeVersion");
-  try {
-    const saved = await shared().workbuddyDesktop?.saveZcodeVersion(version);
-    renderZcodeVersion(saved);
-    toast(
-      version.trim()
-        ? t("✅ ZCode 版本号已保存")
-        : t("已清空，回落插件内置默认值"),
-    );
-  } catch (error) {
-    toast(t("保存失败：{message}", { message: errorMessage(error) }), "err");
-    await loadZcodeVersion(); // 回滚到后端的真实值
   } finally {
     endBusy();
   }
@@ -3507,17 +3561,18 @@ export async function panelLogout(): Promise<boolean> {
  * 设置页数据入口（app.js 切入该页时调用，upgrade-panel 迁移完成后也调）。
  * 九个取数并行，各自失败各自降级 —— 一个接口挂了不该把整页拖成空白。
  */
-export async function load({ checkUpdate = false }: { checkUpdate?: boolean } = {}): Promise<void> {
-  if (checkUpdate) showCategory("about")
-  else restoreCategory()
-  renderUnits()
-  publish({ panelLogin: readPanelLogin() })
-  window.dispatchEvent(new Event("wb:settings-load"))
+export async function load({
+  checkUpdate = false,
+}: { checkUpdate?: boolean } = {}): Promise<void> {
+  if (checkUpdate) showCategory("about");
+  else restoreCategory();
+  renderUnits();
+  publish({ panelLogin: readPanelLogin() });
+  window.dispatchEvent(new Event("wb:settings-load"));
   await Promise.all([
     loadSettings(),
     loadLanExtras(),
     loadRetention(),
-    loadRetry(),
     loadTimeouts(),
     loadQueue(),
     loadImageCompress(),
@@ -3527,19 +3582,20 @@ export async function load({ checkUpdate = false }: { checkUpdate?: boolean } = 
     loadMasking(),
     loadThinkStrip(),
     loadProviderOptions(),
+    loadPrivacy(),
     loadDeveloperRoleCompat(),
     loadReasoningCollapse(),
     loadClineHeaders(),
-    loadZcodeVersion(),
     loadCors(),
-    loadPrompt(),
     loadStorage(),
-    loadCaptcha(),
     loadAccount(),
     loadModelsDev(),
+    loadPricingSettings().catch(() => null),
     reconnectDbRestore(),
     // 托盘只检查版本，不能恢复下载任务后顺带启动已完成的安装包。
-    checkUpdate ? shared().wbUpdatePanel?.check?.() : shared().wbUpdatePanel?.load?.(),
+    checkUpdate
+      ? shared().wbUpdatePanel?.check?.()
+      : shared().wbUpdatePanel?.load?.(),
     // 「版本信息」也是独立岛（system-info-pane.tsx）：同样在切进设置页时重拉 ——
     // 版本 / 运行时长 / 在途请求这些读数会随时间变，缓存一份旧的没有意义
     shared().wbSystemInfoPane?.load?.(),
@@ -3590,7 +3646,7 @@ export async function refreshDebug(): Promise<void> {
 
 export async function refreshSanitize(): Promise<void> {
   await loadSanitize();
-  toast(t("指纹脱敏设置已刷新"));
+  toast(t("关键词替换设置已刷新"));
 }
 
 export async function refreshMasking(): Promise<void> {
@@ -3614,8 +3670,8 @@ export async function refreshDeveloperRoleCompat(): Promise<void> {
 }
 
 export async function refreshReasoningCollapse(): Promise<void> {
-  await loadReasoningCollapse()
-  toast(t('第三方模型回答完自动折叠过程设置已刷新'))
+  await loadReasoningCollapse();
+  toast(t("第三方模型回答完自动折叠过程设置已刷新"));
 }
 
 export async function refreshCors(): Promise<void> {

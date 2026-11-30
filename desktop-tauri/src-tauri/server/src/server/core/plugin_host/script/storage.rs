@@ -6,6 +6,7 @@ use serde_json::Value;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum PackageSource {
+    Local { path: String },
     Magpie {
         file: String,
         integrity: String,
@@ -26,11 +27,13 @@ pub struct Package {
     pub name: String,
     pub version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub provider_icons: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<PackageSource>,
     pub directory: String,
     pub enabled: bool,
-    #[serde(default)]
-    pub checkin_allowed: bool,
     pub installed_at: i64,
     #[serde(default)]
     pub providers: Vec<String>,
@@ -39,20 +42,53 @@ pub struct Package {
     #[serde(default)]
     pub options: Value,
     #[serde(default)]
+    pub provider_options: Value,
+    #[serde(default)]
+    pub settings_schema: Value,
+    #[serde(default)]
+    pub provider_aliases: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
     pub error: Option<String>,
+}
+
+impl Package {
+    pub(super) fn single_provider_id(&self) -> Option<&str> {
+        match self.providers.as_slice() {
+            [provider] => Some(provider.as_str()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn normalize_single_provider(&mut self) {
+        let Some(provider_id) = self.single_provider_id().map(str::to_string) else {
+            return;
+        };
+        if self.disabled_providers.iter().any(|id| id == &provider_id) {
+            self.enabled = false;
+            self.disabled_providers.retain(|id| id != &provider_id);
+        }
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Registry {
     #[serde(default)]
     pub packages: Vec<Package>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub identities: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
 }
 
 pub fn read() -> Result<Registry, String> {
     let path = super::root().join("registry.json");
     match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map_err(|_| "脚本插件登记信息损坏，未用空清单覆盖".into()),
+        Ok(bytes) => {
+            let mut registry: Registry = serde_json::from_slice(&bytes)
+                .map_err(|_| "脚本插件登记信息损坏，未用空清单覆盖")?;
+            for package in &mut registry.packages {
+                package.normalize_single_provider();
+            }
+            Ok(registry)
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Registry::default()),
         Err(error) => Err(format!("读取脚本插件登记信息失败：{error}")),
     }
@@ -60,7 +96,9 @@ pub fn read() -> Result<Registry, String> {
 
 pub fn save(registry: &Registry) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(registry).map_err(|error| error.to_string())?;
-    atomic_write(&super::root().join("registry.json"), &bytes)
+    atomic_write(&super::root().join("registry.json"), &bytes)?;
+    super::super::startup::configure_scripts(registry);
+    Ok(())
 }
 
 pub fn directory(package: &Package) -> Result<PathBuf, String> {

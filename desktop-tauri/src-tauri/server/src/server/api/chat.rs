@@ -51,6 +51,7 @@ use serde_json::{json, Value};
 
 use crate::server::config;
 use crate::server::core::compact_routing::{self, RequestFormat};
+use crate::server::core::title_routing;
 use crate::server::core::upstream::cancellation;
 use crate::server::core::upstream::continuation::{self, Continuation};
 use crate::server::core::upstream::usage::RequestTelemetry;
@@ -78,6 +79,7 @@ pub async fn chat_completions(
     // 裸 `Extension<T>` 那样直接拒绝请求（那会把整个免鉴权模式打回 500）。
     key_scope: Option<Extension<crate::server::core::key_scope::KeyScope>>,
     key_identity: Option<Extension<crate::server::request_stats::ApiKeyIdentity>>,
+    key_source: Option<Extension<Arc<crate::server::config::model_key_source::Source>>>,
     body: Bytes,
 ) -> Response {
     let scope = key_scope.map(|Extension(scope)| scope);
@@ -90,7 +92,7 @@ pub async fn chat_completions(
     let parsed = serde_json::from_slice::<Value>(&body).ok();
     let Some(mut payload) = parsed.filter(Value::is_object) else {
         let error = GatewayError::bad_request("请求体必须是 JSON 对象");
-        record_early_failure(&state, started_at, "", "", &request_source, &error);
+        record_early_failure(&state, started_at, "", "", "chat_completions", &request_source, &error);
         return error.payload_response();
     };
     // ② messages 必须是数组
@@ -102,7 +104,7 @@ pub async fn chat_completions(
         let error = GatewayError::bad_request("缺少 messages 数组");
         let model = model_field_text(&payload);
         let reasoning = pipeline::client_reasoning_of(&payload);
-        record_early_failure(&state, started_at, &model, &reasoning, &request_source, &error);
+        record_early_failure(&state, started_at, &model, &reasoning, "chat_completions", &request_source, &error);
         return error.payload_response();
     }
 
@@ -132,7 +134,14 @@ pub async fn chat_completions(
     // 两边前后一致，见 client_reasoning_of 的说明）
     let client_reasoning = pipeline::client_reasoning_of(&payload);
     let compact_client = compact_routing::client_for_request(&request_source.behavior_client, &payload, RequestFormat::Chat);
-    let requested_model = match super::request_prepare::resolve_client_model(&state, &mut payload, scope.as_ref(), compact_client).await {
+    // 标题请求只在不命中压缩时判：两者都是「把这条请求换成便宜模型」，同时命中会互相覆盖。
+    let special = if compact_client.is_some() {
+        super::request_prepare::SpecialRoute::compact(compact_client)
+    } else {
+        super::request_prepare::SpecialRoute::title(title_routing::client_for_request(
+            &request_source.behavior_client, &headers, &payload, false))
+    };
+    let requested_model = match super::request_prepare::resolve_client_model(&state, &mut payload, scope.as_ref(), special).await {
         Ok(model) => model,
         Err(error) => {
             record_early_failure(
@@ -140,6 +149,7 @@ pub async fn chat_completions(
                 started_at,
                 &model_field_text(&payload),
                 &client_reasoning,
+                "chat_completions",
                 &request_source,
                 &error,
             );
@@ -156,6 +166,8 @@ pub async fn chat_completions(
     );
 
     // 原始请求的去重键已在模型改写前计算。
+    let telemetry = Arc::new(RequestTelemetry::with_model_key(key_source.map(|Extension(source)| source)));
+    telemetry.capture_prompt_request(&request_source, &client_model);
     let telemetry = Arc::new(RequestTelemetry::with_id());
     // 命中的网关 Key 身份（schema v17）：挂到 telemetry 旁路，记账点从快照里读。
     // `None`（免鉴权 / 环境变量 Key / 未知 Key）时不挂，槽位保持空串。
@@ -175,6 +187,7 @@ pub async fn chat_completions(
             &requested_model,
             &client_model,
             &client_reasoning,
+            "chat_completions",
             &request_source,
             false,
         ).await;
@@ -256,6 +269,7 @@ pub async fn chat_completions(
                     model: requested_model.clone(),
                     client_model: client_model.clone(),
                     client_reasoning: client_reasoning.clone(),
+                    client_protocol: "chat_completions".to_string(),
                     // 客户端此刻看到的就是 200（保活流已发出）；真实状态码 /
                     // 结果形态由 materialize_chat 在 future 就绪时按结果改写
                     status: 200,
@@ -280,6 +294,14 @@ pub async fn chat_completions(
     let stats = state.request_stats();
 
     match outcome {
+        Ok(ForwardOutcome::Native(response)) => {
+            let context = RecordContext {
+                stats, telemetry, started_at, model: requested_model.clone(), client_model,
+                client_reasoning, client_protocol: "chat_completions".to_string(), status: i64::from(response.status), raw_request, raw_response: None,
+                is_test: false, source: request_source,
+            };
+            super::protocol::native_response::respond(response, context, &mut guard)
+        }
         Ok(ForwardOutcome::Stream { status, stream: source }) => {
             // 流式：记账**不能**在这里做 —— 这里只是「响应头已就绪」，
             // 内容还在下发。包装一层，由流自己在跑完/被丢弃时记账
@@ -291,6 +313,7 @@ pub async fn chat_completions(
                 Some(context) => context.stream(source),
                 None => source,
             };
+            let source = pipeline::catpaw_output::observe_stream(source, &telemetry);
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
             let context = RecordContext {
                 stats,
@@ -299,6 +322,7 @@ pub async fn chat_completions(
                 model: requested_model.clone(),
                 client_model: client_model.clone(),
                 client_reasoning: client_reasoning.clone(),
+                client_protocol: "chat_completions".to_string(),
                 status: i64::from(status.as_u16()),
                 // 请求侧正文已抄好；响应侧由 RecordingStream 在流结束时定稿
                 raw_request,
@@ -333,6 +357,7 @@ pub async fn chat_completions(
             // 响应正文在记账前抄一份（完整 JSON 文本；序列化失败或调试模式
             // 关着给 None，那一侧少存一份正文不影响明细）
             let raw_response = pipeline::capture_raw_json(&body);
+            let response = pipeline::catpaw_output::json_response(body, &telemetry);
             record_entry(
                 &RecordContext {
                     stats,
@@ -341,7 +366,8 @@ pub async fn chat_completions(
                     model: requested_model.clone(),
                     client_model: client_model.clone(),
                     client_reasoning: client_reasoning.clone(),
-                    status: 200,
+                    client_protocol: "chat_completions".to_string(),
+                    status: i64::from(response.status().as_u16()),
                     raw_request,
                     raw_response,
                     // 转发主链路：不是模型测试
@@ -353,7 +379,7 @@ pub async fn chat_completions(
             );
             // 记账已完成：解除断线兜底并注销取消令牌（请求不再在途）
             guard.complete();
-            json_response(body)
+            response
         }
         Err(error) => {
             // headers 还没发出（流式还没开始）→ 直接给 OpenAI 风格错误。
@@ -372,6 +398,7 @@ pub async fn chat_completions(
                     model: requested_model.clone(),
                     client_model: client_model.clone(),
                     client_reasoning: client_reasoning.clone(),
+                    client_protocol: "chat_completions".to_string(),
                     status,
                     // 请求侧正文沿用入口采好的那份（失败请求的请求体同样是
                     // 排障材料；调试模式关着时它本就是 None）；响应体由网关
@@ -411,6 +438,25 @@ fn materialize_chat(
     mut context: RecordContext,
 ) -> Box<dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin> {
     match outcome {
+        Ok(ForwardOutcome::Native(response)) => {
+            context.status = i64::from(response.status);
+            match response.body {
+                crate::server::core::upstream::native::NativeBody::Json(body) => {
+                    let frames: Vec<Result<Bytes, std::io::Error>> = vec![
+                        Ok(sse::sse_frame(&body)),
+                        Ok(Bytes::from_static(b"data: [DONE]\n\n")),
+                    ];
+                    Box::new(RecordingStream::with_terminals(
+                        Box::new(futures::stream::iter(frames)),
+                        context,
+                        pipeline::terminal::CHAT,
+                    ))
+                }
+                crate::server::core::upstream::native::NativeBody::Stream(source) => Box::new(
+                    RecordingStream::with_terminals(source, context, pipeline::terminal::CHAT),
+                ),
+            }
+        }
         Ok(ForwardOutcome::Stream { status, stream: source }) => {
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
             context.status = i64::from(status.as_u16());

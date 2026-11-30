@@ -130,6 +130,8 @@ pub use super::retry::RetryDecision;
 use std::sync::Arc;
 
 use crate::server::core::account_store::AccountStore;
+use crate::server::core::proxies::ResolvedProxy;
+use crate::server::core::upstream::{ForwardOutcome, usage::RequestTelemetry};
 use crate::server::errors::GatewayError;
 
 use super::ProviderKind;
@@ -219,6 +221,23 @@ impl ChatRequestPlan {
             policy: super::policy::ChatPolicy::default(),
         }
     }
+
+    /// 图片生成与编辑端点的请求计划（响应格式由 [`super::images::ImageResponseKind`] 决定）。
+    pub fn images(
+        url: String,
+        headers: Vec<(String, String)>,
+        body: Value,
+        response: super::images::ImageResponseKind,
+    ) -> Self {
+        Self {
+            url,
+            headers,
+            body,
+            response: UpstreamResponse::Images(response),
+            reasoning: None,
+            policy: super::policy::ChatPolicy::default(),
+        }
+    }
 }
 
 /// 上游响应的协议（**请求体与响应必须同源**：这套标记由适配器在构造请求时
@@ -237,6 +256,8 @@ pub enum UpstreamResponse {
     /// OpenAI Chat SSE（默认）
     #[default]
     Chat,
+    /// OpenAI Responses SSE，跨协议出口复用 Responses → Chat 转换器。
+    Responses,
     /// Anthropic Messages SSE：下发前折回标准 chat SSE（见 `upstream::translate`）
     Anthropic,
     /// **AI SDK v5 风格 NDJSON**（`application/x-ndjson`）：一行一个 JSON 事件、
@@ -363,6 +384,64 @@ impl UpstreamErrorClass {
             ),
             _ => None,
         }
+    }
+}
+
+/// 账号型网页搜索插件声明的能力边界（由 `web-search.capabilities` 返回）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebSearchCapability {
+    pub max_query_chars: usize,
+    pub supports_max_results: bool,
+    pub default_max_results: Option<usize>,
+    pub max_results_limit: Option<usize>,
+}
+
+impl WebSearchCapability {
+    /// 解析插件返回的 `web-search.capabilities` 元数据；旧版未申报条数参数时保持兼容关闭。
+    pub fn from_metadata(metadata: &Value) -> Option<Self> {
+        if metadata.get("version").and_then(Value::as_u64) != Some(1)
+            || metadata.get("search").and_then(Value::as_bool) != Some(true)
+        {
+            return None;
+        }
+        let max_query_chars = metadata
+            .get("max_query_chars")
+            .and_then(Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+            .filter(|value| (1..=16000).contains(value))?;
+        let supports_max_results = metadata
+            .get("supports_max_results")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let max_results_limit = if supports_max_results {
+            metadata
+                .get("max_results_limit")
+                .and_then(Value::as_u64)
+                .and_then(|value| usize::try_from(value).ok())
+                .filter(|value| (1..=1000).contains(value))
+                .or(Some(10))
+        } else {
+            None
+        };
+        let default_max_results = if supports_max_results {
+            let limit = max_results_limit.unwrap_or(10);
+            Some(
+                metadata
+                    .get("default_max_results")
+                    .and_then(Value::as_u64)
+                    .and_then(|value| usize::try_from(value).ok())
+                    .map(|value| value.clamp(1, limit))
+                    .unwrap_or_else(|| limit.min(10)),
+            )
+        } else {
+            None
+        };
+        Some(Self {
+            max_query_chars,
+            supports_max_results,
+            default_max_results,
+            max_results_limit,
+        })
     }
 }
 
@@ -552,6 +631,24 @@ pub trait ProviderAdapter: Send + Sync {
 
     fn supports_image_editing(&self) -> bool {
         false
+    }
+
+    fn web_search_capability(&self) -> Option<WebSearchCapability> {
+        None
+    }
+
+    fn forwards_images(&self) -> bool { false }
+
+    fn forward_images<'a>(
+        &'a self,
+        _account_id: &'a str,
+        _body: &'a Value,
+        _client_headers: &'a HeaderMap,
+        _proxy: Option<ResolvedProxy>,
+        _operation: super::images::ImageOperation,
+        _telemetry: &'a Arc<RequestTelemetry>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ForwardOutcome, GatewayError>> + Send + 'a>> {
+        Box::pin(async { Err(GatewayError::with_status(501, "提供商尚未实现标准图片通道")) })
     }
 
     fn build_image_request_async<'a>(
@@ -1006,6 +1103,17 @@ pub trait ProviderAdapter: Send + Sync {
         false
     }
 
+    /// 带最小提前量（毫秒）的临期判定；供凭证维护把窗口放大到覆盖维护间隔，
+    /// 不改变转发按需续期使用的 [`Self::credentials_expiring`]。
+    fn credentials_expiring_within(
+        &self,
+        store: &AccountStore,
+        account_id: &str,
+        _min_lead_ms: i64,
+    ) -> bool {
+        self.credentials_expiring(store, account_id)
+    }
+
     /// [`Self::credentials_expiring`] 的异步形态（插件架构新增，理由同
     /// [`Self::build_chat_request_async`]）。
     ///
@@ -1021,6 +1129,30 @@ pub trait ProviderAdapter: Send + Sync {
         account_id: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
         Box::pin(async move { self.credentials_expiring(store, account_id) })
+    }
+
+    /// 维护任务保留检查失败的原因；失败不表示未到期，也不允许据此发送续期请求。
+    fn check_credentials_expiring<'a>(
+        &'a self,
+        store: &'a AccountStore,
+        account_id: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, GatewayError>> + Send + 'a>> {
+        Box::pin(async move { Ok(self.credentials_expiring_async(store, account_id).await) })
+    }
+
+    /// 带最小提前量（毫秒）的异步临期检查；供凭证维护把窗口放大到覆盖维护间隔。
+    fn check_credentials_expiring_within<'a>(
+        &'a self,
+        store: &'a AccountStore,
+        account_id: &'a str,
+        min_lead_ms: i64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, GatewayError>> + Send + 'a>> {
+        Box::pin(async move {
+            if min_lead_ms <= 0 {
+                return self.check_credentials_expiring(store, account_id).await;
+            }
+            Ok(self.credentials_expiring_within(store, account_id, min_lead_ms))
+        })
     }
 
     /// 本 provider 是否允许「一个账号都没有时用默认登录态转发」
@@ -1106,6 +1238,15 @@ pub trait ProviderAdapter: Send + Sync {
     /// CodeArts / Trae / Kuku / MonkeyCode，见各自 `mod.rs` 的模块头）。
     fn is_stateful(&self) -> bool {
         false
+    }
+
+    /// 私有响应由插件归一；这不意味着上游一定有持久会话。
+    fn forwards_response(&self) -> bool {
+        self.is_stateful()
+    }
+
+    fn supports_account_user_agent(&self) -> bool {
+        !self.forwards_response()
     }
 
     /// **会话式转发入口**（模块头扩展 6 的配套；架构文档 §4.2.1）。
@@ -1270,6 +1411,21 @@ pub trait ProviderAdapter: Send + Sync {
         Box::pin(async move { Ok(self.login_start_async().await) })
     }
 
+    /// 可取消的参数化登录启动：取消令牌触发时同时中止进行中的跨进程 RPC。
+    fn build_login_flow_with_options_cancellable<'a>(
+        &'a self,
+        options: Value,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Option<agent2api_provider_protocol::LoginStart>, GatewayError>>
+                + Send + 'a,
+        >,
+    > {
+        let _ = cancel;
+        self.build_login_flow_with_options(options)
+    }
+
     /// 轮询一次登录进度（**轮询型流程用**，插件架构新增）。
     ///
     /// 只有平台把 `poll_interval_ms` 报成 `> 0` 时才会被调用。默认返回错误：
@@ -1312,6 +1468,18 @@ pub trait ProviderAdapter: Send + Sync {
             501,
             "该提供商不支持直接落库登录结果：这是内部契约错误",
         ))
+    }
+
+    /// 登录凭证与账号代理必须同次保存；执行体未实现时不能静默丢弃代理。
+    fn persist_login_account_with_proxy(
+        &self,
+        account: &agent2api_provider_protocol::NormalizedAccount,
+        proxy: Option<&Value>,
+    ) -> Result<String, GatewayError> {
+        if proxy.is_some() {
+            return Err(GatewayError::with_status(501, "该提供商尚不支持同时保存登录账号与代理，请更新提供商"));
+        }
+        self.persist_login_account(account)
     }
 
     /// 用回调里的一次性 `code` 换取凭证并**存入账号库**，成功返回账号 id
@@ -1361,6 +1529,21 @@ pub trait ProviderAdapter: Send + Sync {
         >,
     > {
         Box::pin(async { Ok(None) })
+    }
+
+    /// 扩展回调结果保留下一步授权与重新填写语义，旧适配器无需改动。
+    fn login_callback_result_async<'a>(
+        &'a self,
+        store: &'a AccountStore,
+        callback: agent2api_provider_protocol::LoginCallback,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<
+            Output = Result<Option<crate::server::core::login::LoginCallbackResult>, GatewayError>,
+        > + Send + 'a>,
+    > {
+        Box::pin(async move {
+            self.login_callback_poll_async(store, callback).await.map(|poll| poll.map(Into::into))
+        })
     }
 
     /// 取消插件侧登录流程（释放监听端口及暂存凭证），不删除已落库账号。
@@ -1583,6 +1766,60 @@ pub trait ProviderAdapter: Send + Sync {
         None
     }
 
+    /// 托管登录只走主程序签发的 Call；默认不把可信事件降级成普通 JSON 管理动作。
+    fn supports_managed_login(&self, _method_index: u64) -> bool { false }
+
+    /// 等待真人期间仅固定执行体身份，不长期占用普通在途调用许可阻止卸载。
+    fn managed_login_owner(&self) -> Option<std::sync::Arc<dyn ProviderAdapter>> { None }
+
+    fn prepare_managed_login(&self, _call: &crate::server::core::login::managed::Call) -> Result<(), GatewayError> {
+        Err(GatewayError::with_status(501, "当前执行体未接入托管登录"))
+    }
+
+    fn managed_login_action<'a>(
+        &'a self,
+        _call: &'a crate::server::core::login::managed::Call,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, GatewayError>> + Send + 'a>> {
+        Box::pin(async { Err(GatewayError::with_status(501, "当前执行体未接入托管登录")) })
+    }
+
+    /// 主程序已绑定短信任务的窄调用；凭据不能由前端载荷构造。
+    /// 旧原生/脚本适配器保持现有管理动作形状，Wasm 单独校验并注入可信上下文。
+    fn sms_action<'a>(
+        &'a self,
+        store: &'a AccountStore,
+        call: &'a crate::server::core::login::sms::Call,
+        action: &'a str,
+        payload: &'a Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, GatewayError>> + Send + 'a>> {
+        Box::pin(async move {
+            call.validate_adapter(self)?;
+            call.validate_action(action, payload)?;
+            self.admin_action(store, "", action, payload).await
+        })
+    }
+
+    /// 主程序模型验证码提交入口；默认不让普通管理调用取得交互通道。
+    fn verification_action<'a>(
+        &'a self,
+        _store: &'a AccountStore,
+        _account_id: &'a str,
+        _payload: &'a Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, GatewayError>> + Send + 'a>> {
+        Box::pin(async { Err(GatewayError::with_status(501, "当前执行体不支持账号验证码提交")) })
+    }
+
+    /// 主程序领取验证入口；固定轮询/回传动作，不影响既有模型验证码签名。
+    fn claim_verification_action<'a>(
+        &'a self,
+        _store: &'a AccountStore,
+        _account_id: &'a str,
+        _complete: bool,
+        _payload: &'a Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, GatewayError>> + Send + 'a>> {
+        Box::pin(async { Err(GatewayError::with_status(501, "当前执行体不支持领取验证码交互")) })
+    }
+
     /// **厂商专属的管理动作**（成长任务 / 每日活跃保活 / 平台福利 / 套餐领取…）。
     ///
     /// ── 为什么是一条通道 ────────────────────────────────────────
@@ -1660,8 +1897,15 @@ pub fn usage_not_configured(provider_label: &str, field_hint: &str) -> GatewayEr
 ///
 /// 硬约束：**不要**在这里加任何真实现。插件缺失时如实报错是产品语义的一部分
 /// （见 `missing_plugin` 的模块头），不是待补的坑。
+/// 编译进主程序的订阅实现；旧提供商仍返回缺插件占位。
+
 pub fn adapter_for(kind: ProviderKind) -> &'static dyn ProviderAdapter {
-    crate::server::core::providers::missing_plugin::placeholder(kind)
+    match kind {
+        ProviderKind::ClaudeSubscription => &super::claude_subscription::ADAPTER,
+        ProviderKind::ChatgptSubscription => &super::chatgpt_subscription::ADAPTER,
+        ProviderKind::CodexSubscription => &super::codex_subscription::ADAPTER,
+        _ => super::missing_plugin::placeholder(kind),
+    }
 }
 
 /// 运行时注册表：provider id → 适配器（插件架构新增）。
@@ -1690,7 +1934,8 @@ pub fn adapter_for(kind: ProviderKind) -> &'static dyn ProviderAdapter {
 /// （迁移期对照、插件实现出问题时的诊断入口）用它，而不是依赖这里的优先级。
 pub fn adapter_by_id(id: &str) -> Option<Arc<dyn ProviderAdapter>> {
     if super::availability::is_suspended(id) { return None; }
-    // 插件家优先（见上面第 3 条：没装/停用时自然落到内置）
+    if let Some(adapter) = super::subscriptions::adapter(id) { return Some(adapter); }
+    // 旧提供商仍由插件执行。
     if let Some(adapter) = crate::server::core::plugin_host::lookup(id) {
         return Some(adapter);
     }
@@ -1700,6 +1945,7 @@ pub fn adapter_by_id(id: &str) -> Option<Arc<dyn ProviderAdapter>> {
 
 pub async fn adapter_by_id_ready(id: &str) -> Result<Option<Arc<dyn ProviderAdapter>>, GatewayError> {
     if super::availability::is_suspended(id) { return Ok(None); }
+    if let Some(adapter) = super::subscriptions::adapter(id) { return Ok(Some(adapter)); }
     if let Some(adapter) = crate::server::core::plugin_host::lookup_ready(id).await? {
         return Ok(Some(adapter));
     }
@@ -1713,7 +1959,7 @@ pub async fn adapter_by_id_ready(id: &str) -> Result<Option<Arc<dyn ProviderAdap
 /// 诊断对照、以及任何「想知道这家有没有编译进网关」的判定。
 /// 生产转发路径一律用 [`adapter_by_id`]（插件优先）。
 pub fn builtin_adapter_by_id(id: &str) -> Option<Arc<dyn ProviderAdapter>> {
-    super::kind_from_id(id).map(Into::into)
+    super::subscriptions::adapter(id).or_else(|| super::kind_from_id(id).map(Into::into))
 }
 
 /// 内置家的 `Arc` 包装（让 `adapter_by_id` 的返回类型统一）。
@@ -1852,6 +2098,10 @@ impl ProviderAdapter for BuiltinAdapter {
         adapter_for(self.0).supports_image_editing()
     }
 
+    fn web_search_capability(&self) -> Option<WebSearchCapability> {
+        adapter_for(self.0).web_search_capability()
+    }
+
     fn build_image_request_async<'a>(
         &'a self,
         account: &'a Value,
@@ -1917,12 +2167,38 @@ impl ProviderAdapter for BuiltinAdapter {
         adapter_for(self.0).credentials_expiring(store, account_id)
     }
 
+    fn credentials_expiring_within(
+        &self,
+        store: &AccountStore,
+        account_id: &str,
+        min_lead_ms: i64,
+    ) -> bool {
+        adapter_for(self.0).credentials_expiring_within(store, account_id, min_lead_ms)
+    }
+
     fn credentials_expiring_async<'a>(
         &'a self,
         store: &'a AccountStore,
         account_id: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
         adapter_for(self.0).credentials_expiring_async(store, account_id)
+    }
+
+    fn check_credentials_expiring<'a>(
+        &'a self,
+        store: &'a AccountStore,
+        account_id: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, GatewayError>> + Send + 'a>> {
+        adapter_for(self.0).check_credentials_expiring(store, account_id)
+    }
+
+    fn check_credentials_expiring_within<'a>(
+        &'a self,
+        store: &'a AccountStore,
+        account_id: &'a str,
+        min_lead_ms: i64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, GatewayError>> + Send + 'a>> {
+        adapter_for(self.0).check_credentials_expiring_within(store, account_id, min_lead_ms)
     }
 
     fn allows_anonymous_default_session(&self) -> bool {
@@ -1951,6 +2227,12 @@ impl ProviderAdapter for BuiltinAdapter {
 
     fn is_stateful(&self) -> bool {
         adapter_for(self.0).is_stateful()
+    }
+    fn forwards_response(&self) -> bool {
+        adapter_for(self.0).forwards_response()
+    }
+    fn supports_account_user_agent(&self) -> bool {
+        adapter_for(self.0).supports_account_user_agent()
     }
 
     fn forward_conversation<'a>(
@@ -2030,6 +2312,19 @@ impl ProviderAdapter for BuiltinAdapter {
         adapter_for(self.0).build_login_flow_with_options(options)
     }
 
+    fn build_login_flow_with_options_cancellable<'a>(
+        &'a self,
+        options: Value,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Option<agent2api_provider_protocol::LoginStart>, GatewayError>>
+                + Send + 'a,
+        >,
+    > {
+        adapter_for(self.0).build_login_flow_with_options_cancellable(options, cancel)
+    }
+
     fn login_callback_poll_async<'a>(
         &'a self,
         store: &'a AccountStore,
@@ -2041,6 +2336,18 @@ impl ProviderAdapter for BuiltinAdapter {
         >,
     > {
         adapter_for(self.0).login_callback_poll_async(store, callback)
+    }
+
+    fn login_callback_result_async<'a>(
+        &'a self,
+        store: &'a AccountStore,
+        callback: agent2api_provider_protocol::LoginCallback,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<
+            Output = Result<Option<crate::server::core::login::LoginCallbackResult>, GatewayError>,
+        > + Send + 'a>,
+    > {
+        adapter_for(self.0).login_callback_result_async(store, callback)
     }
 
     fn login_cancel_async<'a>(
@@ -2072,6 +2379,14 @@ impl ProviderAdapter for BuiltinAdapter {
     ) -> Result<String, GatewayError> {
         // 内置家的登录都在自己的 `start_*_login` 里落库，走不到这里
         adapter_for(self.0).persist_login_account(account)
+    }
+
+    fn persist_login_account_with_proxy(
+        &self,
+        account: &agent2api_provider_protocol::NormalizedAccount,
+        proxy: Option<&Value>,
+    ) -> Result<String, GatewayError> {
+        adapter_for(self.0).persist_login_account_with_proxy(account, proxy)
     }
 
     fn normalize_account<'a>(
@@ -2163,22 +2478,9 @@ impl ProviderAdapter for BuiltinAdapter {
     }
 }
 
-/// 已**完整实现**的适配器对应的 kind 列表（顺序 = 注册表顺序）。
-///
-/// ── 现在恒为空，且这是**终点状态** ────────────────────────────
-/// 这个函数回答的问题是「网关编译进去的执行体还剩哪几家」。全部提供商的转发与
-/// 账号实现都已搬到独立的提供商插件（`agent2api-providers`，不随本仓库发布），
-/// 所以答案就是「一家都不剩」。
-///
-/// 保留空实现而不是删掉函数：它的两个消费方（`catalog_refresh` 的逐家刷新与
-/// `reschedule`）都是「遍历内置家」的形状，删掉函数会让那两处改写成
-/// `if false` 之类的形状，反而不如一张空表读得明白。**不要往这张表里加东西**
-/// —— 往里加一家，等于把该家的实现重新带回网关，正是拆家要消除的东西。
-///
-/// 插件家不走这里：`catalog_refresh` 另有基于 `plugin_host::installed_ids()` 的
-/// 第二段循环，与内置家共用同一套「支持才刷」的判据。
+/// 编译进网关的真实执行体；旧身份占位不参与后台刷新。
 pub fn implemented_kinds() -> Vec<ProviderKind> {
-    Vec::new()
+    super::subscriptions::KINDS.to_vec()
 }
 
 /// 一次模型目录刷新的结果（模块头扩展 9）。

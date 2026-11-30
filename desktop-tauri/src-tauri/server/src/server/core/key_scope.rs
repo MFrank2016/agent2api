@@ -32,6 +32,7 @@ use std::collections::HashSet;
 use axum::extract::Request;
 
 use crate::server::core::api_keys::ApiKeyEntry;
+use crate::server::core::key_usage::KeyUsageLimit;
 
 /// 本次请求命中的 Key 所带来的限制（**已归一**：空列表 = 不限制）。
 ///
@@ -58,6 +59,8 @@ pub struct KeyScope {
     /// 配置，报表仍要显示一个可读的名字而不是一串 id。
     key_name: String,
     /// 指定账号（含「必须带账号」标记）：路由范围只在账号级生效时用
+    /// 上游用量限制（`None` = 不限制）；与配额规则并存，判定见 `restricts_usage`
+    usage_limit: Option<KeyUsageLimit>,
     account_id: Option<String>,
     require_account: bool,
 }
@@ -70,6 +73,7 @@ impl KeyScope {
             allowed_models: normalize(&entry.allowed_models),
             key_id: entry.id.clone(),
             key_name: entry.name.clone(),
+            usage_limit: entry.usage_limit.clone().filter(KeyUsageLimit::is_active),
             account_id: None,
             require_account: false,
         }
@@ -94,6 +98,7 @@ impl KeyScope {
             // （报表按 `is_test` 排除，不会污染 Key 用量）
             key_id: String::new(),
             key_name: String::new(),
+            usage_limit: None,
             account_id: None,
             require_account: false,
         }
@@ -115,6 +120,9 @@ impl KeyScope {
         }
         let mut scope = Self::provider_only(provider);
         scope.allowed_models = self.allowed_models.clone();
+        scope.key_id = self.key_id.clone();
+        scope.key_name = self.key_name.clone();
+        scope.usage_limit = self.usage_limit.clone();
         Some(scope)
     }
 
@@ -150,6 +158,21 @@ impl KeyScope {
     /// 是否限制模型
     pub fn restricts_models(&self) -> bool {
         !self.allowed_models.is_empty()
+    }
+
+    /// 是否设置了用量限制
+    pub fn restricts_usage(&self) -> bool {
+        self.usage_limit.as_ref().is_some_and(KeyUsageLimit::is_active)
+    }
+
+    /// 是否为受限 Key（任一维度受限，均不允许用于无管理员会话的管理面访问）
+    pub fn is_restricted(&self) -> bool {
+        self.restricts_providers() || self.restricts_models() || self.restricts_usage()
+    }
+
+
+    pub fn usage_limit(&self) -> Option<&KeyUsageLimit> {
+        self.usage_limit.as_ref().filter(|limit| limit.is_active())
     }
 
     /// 允许请求 `model`（**对外模型名**，含映射 alias）？

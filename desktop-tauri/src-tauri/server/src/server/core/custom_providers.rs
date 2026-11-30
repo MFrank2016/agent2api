@@ -213,13 +213,13 @@ const FETCH_MODELS_TIMEOUT_MS: u64 = 15_000;
 /// baseUrl / enabled）缺失时按各自默认值补齐（见 `item_of`），不在这里丢弃 ——
 /// 「能列出来但编辑时才报缺字段」比「静默消失」好定位。
 fn read_items() -> Vec<Value> {
-    let raw = config::current();
-    let items = raw
-        .raw()
-        .get(KEY_CUSTOM_PROVIDERS)
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    // 只借读锁克隆这一个数组：`config::current()` 会把整份 raw（含提示词全文）
+    // 深克隆一次，而本函数在列表 / 转发路径上会被反复调用。
+    let items = config::with_raw(|raw| {
+        raw.get(KEY_CUSTOM_PROVIDERS).and_then(Value::as_array).cloned()
+    })
+    .flatten()
+    .unwrap_or_default();
     let mut items: Vec<Value> = items
         .into_iter()
         .filter_map(|item| {
@@ -302,6 +302,7 @@ fn item_of(object: &Map<String, Value>) -> Value {
         "balanceScheme": balance_scheme_of_record(object),
     });
     presets::write_key(&mut item, presets::key_of_record(object));
+    item["userAgentOverridable"] = Value::Bool(crate::server::core::user_agent::custom_overridable(&item));
     item
 }
 
@@ -513,6 +514,16 @@ fn model_entries_of(value: Option<&Value>) -> Vec<Value> {
                 MAX_REASONING_CHARS,
             ),
         });
+        if let Some(protocol) = object
+            .get("protocol")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| valid_protocol(text))
+        {
+            if let Some(map) = entry.as_object_mut() {
+                map.insert("protocol".to_string(), Value::String(protocol.to_string()));
+            }
+        }
         // 能力位覆盖（可选的稀疏表，键名与归一规则见 `core::capability`：
         // 内置家的同一层覆盖在 `modelRules.capabilities`，两处共用该模块的判定）。
         // **空表不落键**：老记录（没有这个键的）读回再写时一个字节都不多，
@@ -615,15 +626,29 @@ where
         .collect()
 }
 
-/// 按 id 取一条；不存在返回 None。
-pub fn get(id: &str) -> Option<Value> {
+/// 在原始条目数组里按 id 定位一条；与 `read_items` 的「createdAt 稳定升序 +
+/// 首个命中」口径一致（同 id 重复时取 createdAt 最小、并列取靠前的那条）。
+fn raw_item_of<'a>(items: &'a [Value], id: &str) -> Option<&'a Map<String, Value>> {
     let id = id.trim();
     if id.is_empty() {
         return None;
     }
-    read_items()
-        .into_iter()
-        .find(|item| item.get("id").and_then(Value::as_str) == Some(id))
+    items
+        .iter()
+        .filter_map(Value::as_object)
+        .filter(|object| object.get("id").and_then(Value::as_str).map(str::trim) == Some(id))
+        .min_by_key(|object| object.get("createdAt").and_then(Value::as_i64).unwrap_or(0))
+}
+
+/// 按 id 取一条；不存在返回 None。
+pub fn get(id: &str) -> Option<Value> {
+    // 直接在原始数组里定位并只归一命中那一条：逐账号路径（公开形态 / 余额查询）
+    // 每次调用都走这里，不能为查一条记录重建整份列表、更不能克隆整份配置。
+    let object = config::with_raw(|raw| {
+        raw_item_of(raw.get(KEY_CUSTOM_PROVIDERS)?.as_array()?, id).cloned()
+    })
+    .flatten()?;
+    Some(item_of(&object))
 }
 
 /// 这个 id 是不是**已注册的自定义提供商**。
@@ -794,6 +819,75 @@ fn record_draft(object: &Map<String, Value>) -> Result<Value, String> {
     });
     presets::write_key(&mut item, preset_key);
     Ok(item)
+}
+
+/// 针对已知多协议混合提供商（如 OpenCode Go），按模型 ID 推导默认推荐协议。
+pub fn infer_preset_model_protocol(provider: &Value, model_id: &str) -> Option<&'static str> {
+    let is_opencode_go = provider
+        .get("presetKey")
+        .and_then(Value::as_str)
+        .is_some_and(|key| key.eq_ignore_ascii_case("opencode-go"))
+        || provider
+            .get("baseUrl")
+            .and_then(Value::as_str)
+            .is_some_and(is_opencode_go_endpoint);
+    if !is_opencode_go {
+        return None;
+    }
+    let trimmed = model_id.trim();
+    let bare = trimmed.rsplit('/').next().unwrap_or(trimmed).to_ascii_lowercase();
+    if bare.starts_with("claude") {
+        Some(PROTOCOL_ANTHROPIC)
+    } else if bare.starts_with("gpt-")
+        || bare.starts_with("o1")
+        || bare.starts_with("o3")
+        || bare.starts_with("o4")
+        || bare.starts_with("codex")
+    {
+        Some(PROTOCOL_RESPONSES)
+    } else {
+        None
+    }
+}
+
+/// 解析某个自定义提供商在指定请求模型下的**实际生效协议**：
+/// 优先级：单模型显式配置的 `protocol` > 预置多协议模板（如 OpenCode Go）按模型推导 > 提供商默认 `protocol`。
+pub fn effective_protocol_of_provider(provider: &Value, requested_model: Option<&str>) -> String {
+    let default_protocol = provider
+        .get("protocol")
+        .and_then(Value::as_str)
+        .filter(|text| valid_protocol(text))
+        .unwrap_or(PROTOCOL_CHAT_COMPLETIONS);
+    let Some(requested) = requested_model.map(str::trim).filter(|text| !text.is_empty()) else {
+        return default_protocol.to_string();
+    };
+    let target = bindings::resolve(provider, requested)
+        .map(|(wire, _)| wire)
+        .unwrap_or_else(|| requested.to_string());
+    if let Some(models) = provider.get("models").and_then(Value::as_array) {
+        if let Some(entry) = models
+            .iter()
+            .find(|item| model_id(item).eq_ignore_ascii_case(&target))
+        {
+            if let Some(explicit) = entry
+                .get("protocol")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| valid_protocol(text))
+            {
+                return explicit.to_string();
+            }
+        }
+    }
+    if let Some(inferred) = infer_preset_model_protocol(provider, &target) {
+        return inferred.to_string();
+    }
+    default_protocol.to_string()
+}
+
+/// 按提供商 ID 与请求模型解析实际生效协议；提供商不存在返回 None。
+pub fn effective_protocol_for(id: &str, requested_model: Option<&str>) -> Option<String> {
+    get(id).map(|provider| effective_protocol_of_provider(&provider, requested_model))
 }
 
 /// 新建一个自定义提供商：`{name, protocol, baseUrl, presetId?}` → 落盘后的完整条目。
@@ -1028,8 +1122,9 @@ pub fn carriers_of_model(name: &str) -> Vec<String> {
 /// ── 解析优先级（与 `catalog::wire_target_for_provider` 对齐但数据源不同）──
 ///   ① 存在 enabled 且 `alias == 请求名` 的映射 → 真名 = 该映射的 `target`、
 ///      等级 = 该映射的 `reasoning`（映射上没绑则空）；
-///   ② 否则存在 enabled 的同 id 模型 → 真名 = 请求名**原值**（零改写是常态，
-///      统一大小写只会白复制一次 body）、等级 = 该模型上绑的 `reasoning`；
+///   ② 否则存在 enabled 的同 id 模型（忽略 ASCII 大小写）→ 真名 = 该模型
+///      条目登记的精确 `id`（保留上游原始大小写，供大小写敏感上游使用）、
+///      等级 = 该模型上绑的 `reasoning`；
 ///   ③ 都不命中 → 真名 = 请求名、等级 = None（防御：正常选路下不会发生，
 ///      候选链就是按 [`carriers_of_model`] 算的）。
 ///
@@ -1097,10 +1192,11 @@ pub async fn fetch_upstream_models(
     if base_url.is_empty() {
         return Err("该提供商没有配置 baseUrl，无法拉取模型清单".to_string());
     }
-    let url = if protocol == PROTOCOL_ANTHROPIC {
-        format!("{base_url}/v1/models")
+    let base = base_url.trim_end_matches('/');
+    let url = if protocol == PROTOCOL_ANTHROPIC && !base.ends_with("/v1") {
+        format!("{base}/v1/models")
     } else {
-        format!("{base_url}/models")
+        format!("{base}/models")
     };
     let credential = store
         .first_custom_credential(provider_id)
@@ -1127,16 +1223,60 @@ pub async fn fetch_upstream_models(
             builder.header("Authorization", format!("Bearer {api_key}"))
         };
     }
-    let response = builder.send().await.map_err(|error| {
-        format!("上游请求失败: {}", egress::describe_error_detail(&error))
+    let response = crate::server::core::user_agent::AccountRequest::with_user_agent(
+        builder, crate::server::core::user_agent::override_value(provider_id, &credential.user_agent),
+    ).send().await.map_err(|error| {
+        format!(
+            "上游请求失败（请求地址：{url}）: {}",
+            egress::describe_error_detail(&error)
+        )
     })?;
     let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
     let text = response.text().await.unwrap_or_default();
+    let is_html = crate::server::core::auth_http::looks_like_html(&content_type, &text);
     if !response_ok(status) {
-        return Err(format!("上游返回 {status}: {text}"));
+        let excerpt = if is_html {
+            String::new()
+        } else {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                String::new()
+            } else if trimmed.chars().count() <= 160 {
+                format!("：{trimmed}")
+            } else {
+                let head: String = trimmed.chars().take(157).collect();
+                format!("：{head}...")
+            }
+        };
+        let message = match status {
+            404 => format!(
+                "模型列表接口不存在（HTTP 404，请求地址：{url}）：请检查 Base URL 是否多了或少了 /v1{excerpt}"
+            ),
+            401 | 403 => format!(
+                "上游认证失败（HTTP {status}，请求地址：{url}）：请检查 API Key 是否有效或具备权限{excerpt}"
+            ),
+            _ if is_html => format!(
+                "上游返回 HTTP {status} 且内容为 HTML 网页（请求地址：{url}）：请检查 Base URL 或上游防护拦截"
+            ),
+            _ => format!("上游返回 HTTP {status}（请求地址：{url}）{excerpt}"),
+        };
+        return Err(message);
     }
-    let payload: Value = serde_json::from_str(&text)
-        .map_err(|error| format!("上游响应不是合法 JSON: {error}"))?;
+    let payload: Value = serde_json::from_str(&text).map_err(|error| {
+        if is_html {
+            format!(
+                "上游返回了 HTML 网页而非模型列表 JSON（请求地址：{url}）：Base URL 可能缺少或多余 /v1，或请求落到了前端页面"
+            )
+        } else {
+            format!("上游响应不是合法 JSON（请求地址：{url}）: {error}")
+        }
+    })?;
     let ids = payload
         .get("data")
         .and_then(Value::as_array)
@@ -1182,6 +1322,11 @@ fn validate_model_entries(raw: &[Value]) -> Result<Vec<Value>, String> {
             ));
         }
         let reasoning = validate_reasoning(object.get("reasoning"))?;
+        let model_protocol = match object.get("protocol") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) if text.trim().is_empty() => None,
+            Some(value) => Some(normalize_protocol(Some(value))?),
+        };
         // 能力位覆盖（可选；校验见 validate_capabilities）—— 它是整表替换里
         // **必须原样带回**的字段：前端草稿漏了它，用户填过的能力就会被一次
         // 「切开关」的提交顺手清掉。
@@ -1205,6 +1350,11 @@ fn validate_model_entries(raw: &[Value]) -> Result<Vec<Value>, String> {
             "enabled": enabled,
             "reasoning": reasoning,
         });
+        if let Some(protocol) = model_protocol {
+            if let Some(map) = entry.as_object_mut() {
+                map.insert("protocol".to_string(), Value::String(protocol));
+            }
+        }
         if let Some(capabilities) = capabilities {
             if let Some(map) = entry.as_object_mut() {
                 map.insert("capabilities".to_string(), Value::Object(capabilities));
@@ -1600,6 +1750,20 @@ fn validate_balance_scheme(value: Option<&Value>) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `get` 的原始数组定位口径：id 两端空白视为同一条；重复 id 取 createdAt 最小。
+    #[test]
+    fn raw_item_lookup_matches_read_items_order() {
+        let items = vec![
+            json!({ "id": " x ", "createdAt": 20, "name": "later" }),
+            json!({ "id": "x", "createdAt": 10, "name": "earlier" }),
+            json!({ "id": "y", "createdAt": 5 }),
+        ];
+        assert_eq!(raw_item_of(&items, "x").unwrap()["name"], "earlier");
+        assert_eq!(raw_item_of(&items, " y ").unwrap()["createdAt"], 5);
+        assert!(raw_item_of(&items, "missing").is_none());
+        assert!(raw_item_of(&items, "  ").is_none());
+    }
 
     /// 从请求体派生出的**记录草稿**（不含 id / createdAt 这类落库时才生成的字段）。
     ///

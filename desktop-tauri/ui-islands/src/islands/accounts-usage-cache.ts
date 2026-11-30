@@ -1,6 +1,7 @@
+import { getStore } from './accounts-store'
 import { t } from '../i18n'
 import { formatTime, type AccountRecord, type UsageEntry } from './accounts-shared'
-import { mergeUsageQueryRow, usageQueryFailureStatus, USAGE_NOT_CONFIGURED_CODE, type UsageQueryRow } from '../../../ui-shared/usage-query-state'
+import { mergeUsageQueryRow, usageFailureMessage, usageQueryFailureStatus, usageQueryNoticeOf, USAGE_NOT_CONFIGURED_CODE, type UsageQueryDiagnostics, type UsageQueryRow } from '../../../ui-shared/usage-query-state'
 
 export const NOT_CONFIGURED_CODE = USAGE_NOT_CONFIGURED_CODE
 
@@ -8,12 +9,20 @@ const usageMap = new Map<string, UsageEntry>()
 const queryRows = new Map<string, UsageQueryRow>()
 
 export const usageEntries = (): ReadonlyMap<string, UsageEntry> => usageMap
+export const usageRowOf = (id: string): UsageQueryRow | undefined => queryRows.get(id)
 
-export function usageFailureOf(entry: UsageEntry): { message: string; notConfigured: boolean } | null {
+export function markUsageStale(id: string): void {
+  const row = queryRows.get(id)
+  if (row) saveUsageRow({ ...row, stale: true })
+}
+
+export function usageFailureOf(entry: UsageEntry): { message: string; notConfigured: boolean; notice: string | null } | null {
   if (entry === undefined || entry === null) return null
-  if (typeof entry === 'string') return { message: entry, notConfigured: false }
+  if (typeof entry === 'string') return { message: entry, notConfigured: false, notice: null }
   if (!entry.error) return null
-  return { message: String(entry.error), notConfigured: entry.code === NOT_CONFIGURED_CODE }
+  return { message: usageFailureMessage({ error: String(entry.error), code: entry.code as UsageQueryRow['code'],
+    diagnostics: entry.diagnostics as UsageQueryDiagnostics | undefined }, t), notConfigured: entry.code === NOT_CONFIGURED_CODE,
+    notice: usageQueryNoticeOf(entry.code, t) }
 }
 
 function object(value: unknown): Record<string, unknown> | null {
@@ -23,19 +32,19 @@ function object(value: unknown): Record<string, unknown> | null {
 function saveUsageRow(row: UsageQueryRow): void {
   queryRows.set(row.id!, row)
   usageMap.set(row.id!, row.error ? {
-    error: row.error, code: row.code, lastUsage: row.lastUsage, lastSuccessAt: row.lastSuccessAt,
-  } : row.usage ?? undefined)
+    error: row.error, code: row.code, diagnostics: row.diagnostics, lastUsage: row.lastUsage,
+    lastSuccessAt: row.lastSuccessAt, stale: row.stale, requestId: row.requestId,
+  } : row.usage ? { ...row.usage, stale: row.stale } : undefined)
 }
 
 /** 开始重试不代表查询成功，已有失败提示和历史读数必须保留。 */
 export function putUsage(id: string, entry: UsageEntry, at: number): void {
-  if (entry === null || entry === undefined) {
-    if (!usageFailureOf(usageMap.get(id))) usageMap.set(id, entry)
-    return
-  }
+  if (entry === null || entry === undefined) return
   const failure = usageFailureOf(entry)
   const row: UsageQueryRow = failure ? {
-    id, error: failure.message, code: failure.notConfigured ? NOT_CONFIGURED_CODE : null, at,
+    id, error: failure.message, diagnostics: typeof entry === 'object' ? entry.diagnostics as UsageQueryDiagnostics | undefined : undefined,
+    code: typeof entry === 'object'
+      && (typeof entry.code === 'string' || typeof entry.code === 'number') ? entry.code : null, at,
   } : { id, usage: object(entry), error: null, at, lastSuccessAt: at }
   saveUsageRow(mergeUsageQueryRow(row, queryRows.get(id)))
 }
@@ -43,18 +52,25 @@ export function putUsage(id: string, entry: UsageEntry, at: number): void {
 export function putUsageRow(value: Record<string, unknown>, at: number): boolean {
   const id = String(value.id || '')
   if (!id) return false
+  const task = getStore().usageTasks.get(id)
+  if (task && value.requestId === task.requestId && task.status === 'config_changed') return false
   const row: UsageQueryRow = {
     id,
     usage: object(value.usage),
     error: value.error ? String(value.error) : value.usage ? null : t('余额响应为空'),
     code: typeof value.code === 'string' || typeof value.code === 'number' ? value.code : null,
+    diagnostics: object(value.diagnostics) as UsageQueryDiagnostics | null,
     at: Number(value.at) || at,
+    stale: value.stale === true,
+    requestId: typeof value.requestId === 'string' ? value.requestId : undefined,
   }
   if (Object.prototype.hasOwnProperty.call(value, 'lastSuccessAt')) row.lastSuccessAt = Number(value.lastSuccessAt) || 0
   if (Object.prototype.hasOwnProperty.call(value, 'lastUsage')) row.lastUsage = object(value.lastUsage)
   const previous = queryRows.get(id)
   if (previous && Number(previous.at) > Number(row.at)) return false
-  saveUsageRow(mergeUsageQueryRow(row, previous))
+  const settled = mergeUsageQueryRow(row, previous)
+  if (previous && JSON.stringify(previous) === JSON.stringify(settled)) return false
+  saveUsageRow(settled)
   return true
 }
 
@@ -71,7 +87,7 @@ export function usageUpdatedAtOf(account: AccountRecord): number {
 
 export function usageFailureStatusOf(account: AccountRecord): { text: string; detail: string } | null {
   const failure = usageFailureOf(usageEntryOf(account))
-  if (!failure || failure.notConfigured) return null
+  if (!failure || failure.notice) return null
   const row = queryRows.get(account.id)
   return row ? usageQueryFailureStatus(row, t, formatTime) : null
 }

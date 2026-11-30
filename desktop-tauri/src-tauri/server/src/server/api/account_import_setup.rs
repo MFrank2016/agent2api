@@ -22,21 +22,21 @@ pub(super) async fn complete(state: &ServerState, ids: &[String], result: &mut V
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| id.clone());
         let report = match adapter_by_id(PROVIDER) {
-            None => json!({ "status": "skipped", "message": "提供商插件未加载，未检查或开通免费套餐；安装插件后可到「签到中心 → 新手福利」开通" }),
+            None => json!({ "status": "skipped", "message": "提供商插件未加载，未检查或开通免费套餐；安装插件后可到「签到中心 → 福利与任务」开通" }),
             Some(_) if tokio::time::Instant::now() >= deadline => json!({
                 "status": "skipped",
-                "message": "本轮导入的套餐检查已达到等待上限，该账号未执行开通；可稍后到「签到中心 → 新手福利」开通",
+                "message": "本轮导入的套餐检查已达到等待上限，该账号未执行开通；可稍后到「签到中心 → 福利与任务」开通",
             }),
             Some(adapter) => {
                 let payload = json!({});
                 match tokio::time::timeout_at(
                     deadline,
-                    adapter.admin_action(state.store(), id, "subscription.ensure", &payload),
+                    adapter.admin_action(state.store(), id, "subscription.preview", &payload),
                 ).await {
                     Ok(Ok(value)) => public_report(&value),
                     Ok(Err(error)) if error.status_code == 501 => json!({
                         "status": "skipped",
-                        "message": "当前提供商插件不支持开通免费套餐；更新插件后可到「签到中心 → 新手福利」开通",
+                        "message": "当前提供商插件不支持开通免费套餐；更新插件后可到「签到中心 → 福利与任务」开通",
                     }),
                     Ok(Err(error)) => json!({ "status": "failed", "message": error.message }),
                     Err(_) => json!({
@@ -83,8 +83,14 @@ fn succeeded(report: &Value) -> bool {
 
 fn public_report(value: &Value) -> Value {
     match (value.get("status").and_then(Value::as_str), value.get("message").and_then(Value::as_str)) {
-        (Some(status @ ("activated" | "already_active" | "skipped" | "pending")), Some(message)) if !message.trim().is_empty() => {
-            json!({ "status": status, "message": message })
+        (Some("active"), _) => json!({ "status": "already_active", "message": "套餐已开通，无需重复操作" }),
+        (Some("inactive"), _) => json!({
+            "status": "skipped",
+            "message": "尚未开通体验套餐，请到签到中心确认服务协议后开通；导入账号不会自动下单",
+        }),
+        (Some("pending"), Some(message)) => json!({ "status": "pending", "message": message }),
+        (Some("expired" | "frozen" | "unknown" | "credentials_missing" | "credentials_expired" | "permission_denied" | "unsupported"), Some(message)) => {
+            json!({ "status": "skipped", "message": message })
         }
         _ => json!({ "status": "failed", "message": "提供商插件未返回有效的套餐检查结果，暂不能确认开通状态" }),
     }

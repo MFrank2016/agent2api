@@ -45,6 +45,7 @@
 //! release 是 `panic=abort`：本模块**绝不** unwrap/expect/panic。
 //! SSE 流的中断（客户端断开、上游断开）是**正常路径**，一律用 Result/Option。
 
+mod account_admission;
 pub mod aggregate;
 pub mod cancellation;
 pub mod connections;
@@ -54,12 +55,17 @@ mod images;
 pub mod image_compress;
 mod multipart;
 mod native_tools;
-mod http_dns;
+pub(crate) mod http_dns;
 mod network_fallback;
 pub mod refusal;
 pub mod request;
+pub mod native;
+mod native_payload;
 mod payload;
 mod provider_loop;
+mod plugin_forward;
+pub(crate) mod replay_guard;
+pub(crate) mod retry_after;
 mod rotate;
 mod route_state;
 mod route_context;
@@ -69,9 +75,14 @@ pub mod rpm;
 pub mod sse;
 pub mod stall;
 pub mod translate;
+mod responses_translate;
 pub mod usage;
 mod usage_normalize;
+pub(crate) mod error_policy;
+mod error_policy_finish;
+mod error_policy_send;
 pub(crate) mod vision_compat;
+pub(crate) mod web_tools;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -103,10 +114,9 @@ const INFLIGHT_WAIT_MS: u64 = 45_000;
 
 /// 选路循环的最大轮数（防病态数据下的无限回环）。
 ///
-/// Node 版靠 `pickNextAccount` 返回 null 收尾 —— 每次轮换都会往 triedIds 里
-/// 加一个账号，而账号上限是 20，所以必然收敛。这里额外加一个轮数上限兜底：
-/// 万一账号数据被手工改出「同一个 id 出现两次」之类的怪状，宁可报错也不要空转。
-pub(super) const MAX_ROUTE_ATTEMPTS: usize = 32;
+/// 与 `config::error_policy::MAX_SWITCHES`（100）对齐，让高账号数部署在配置到
+/// 100 时不会在转发层被提前截断。
+pub(super) const MAX_ROUTE_ATTEMPTS: usize = 100;
 
 /// 在途请求的完成信号（去重队列用）。
 ///
@@ -276,6 +286,11 @@ pub struct ForwardRequest {
     pub proxy_override: Option<Option<ResolvedProxy>>,
 }
 
+pub(crate) fn plugin_session_id(headers: &HeaderMap, body: &Value) -> String {
+    route_state::RouteState::explicit_conversation_id(headers, body)
+        .filter(|value| value.len() <= 1024 && !value.contains('\0')).unwrap_or_default()
+}
+
 /// 转发结果：要么是可直接下发的流，要么是聚合好的 JSON
 pub enum ForwardOutcome {
     /// 流式：上游状态码 + SSE 帧流（已经过 reasoning 合并）
@@ -285,6 +300,8 @@ pub enum ForwardOutcome {
     },
     /// 非流式：聚合后的完整 JSON
     Completion { body: Value },
+    /// 已与客户端协议一致的原生响应，不再进入 Chat 转换链。
+    Native(native::NativeResponse),
 }
 
 /// 一次选路的结果（对应 Node 的 `{ accountId, account, proxy, proxyError }`）
@@ -399,6 +416,21 @@ impl UpstreamService {
         }
     }
 
+    pub fn route_queue_facts_for(
+        &self,
+        accounts: &[Value],
+        keys: &crate::server::core::routing::CooldownKeys<'_>,
+        now: i64,
+    ) -> (
+        HashMap<String, i64>,
+        HashMap<String, i64>,
+        std::collections::HashSet<String>,
+    ) {
+        let mut snapshot = self.route.snapshot("", now, 0);
+        self.route.merge_scoped_sunk(accounts, keys, now, &mut snapshot.sunk);
+        (snapshot.sunk, snapshot.resting, snapshot.open)
+    }
+
     pub fn route_sticky_sessions(&self, model: Option<&str>, now: i64) -> Vec<Value> {
         self.route.sticky_list(model, now)
     }
@@ -433,22 +465,27 @@ impl UpstreamService {
     ///     一个卡住的前序请求被无限期挂住。
     ///   - **槽位一直占到大半个响应结束**（流式请求也一样，见 InFlightGuard）。
     pub async fn forward(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, false).await
+        self.forward_request(request, None, false, None).await
+    }
+
+    pub async fn forward_native(&self, request: ForwardRequest, native: crate::server::core::protocol::native::NativeRequest) -> Result<ForwardOutcome, GatewayError> {
+        self.forward_request(request, None, false, Some(native)).await
     }
 
     pub async fn forward_assistant(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, true).await
+        self.forward_request(request, None, true, None).await
     }
 
     pub async fn generate_images(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Generate), false).await
+        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Generate), false, None).await
     }
 
     pub async fn edit_images(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Edit), false).await
+        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Edit), false, None).await
     }
 
-    async fn forward_request(&self, mut request: ForwardRequest, images: Option<crate::server::core::providers::images::ImageOperation>, preserve_system_prompt: bool) -> Result<ForwardOutcome, GatewayError> {
+    async fn forward_request(&self, mut request: ForwardRequest, images: Option<crate::server::core::providers::images::ImageOperation>, preserve_system_prompt: bool,
+        native: Option<crate::server::core::protocol::native::NativeRequest>) -> Result<ForwardOutcome, GatewayError> {
         if let Some(rule) = super::update::required_update() {
             return Err(GatewayError::with_status(426, rule["message"].as_str().unwrap_or("当前版本需要强制更新")).with_code("update_required"));
         }
@@ -498,6 +535,16 @@ impl UpstreamService {
         // 对话统一向上游请求流式；Images 保留独立的请求形态。
         let mut upstream_body = request.body.clone();
         let compact_route = super::compact_routing::take_route(&mut upstream_body);
+        // 标题路由的痕迹同样在发送前摘掉；它与压缩互斥（一条请求最多命中一层）。
+        let title_route = super::title_routing::take_route(&mut upstream_body);
+        // 改写记录要进请求日志的 route 快照，回放页据此回答「这次到底改没改写」。
+        // 放在选路之前写：即使后面全失败，这条事实仍然成立。
+        if let Some(record) = compact_route.clone().or_else(|| title_route.clone()) {
+            let key = if compact_route.is_some() { "compactRoute" } else { "titleRoute" };
+            let mut decision = request.telemetry.route_decision().unwrap_or_else(|| json!({}));
+            if let Some(object) = decision.as_object_mut() { object.insert(key.into(), record); }
+            request.telemetry.set_route_decision(decision);
+        }
         if let Some(object) = upstream_body.as_object_mut() {
             object.remove("_wb_route_group_id");
             object.remove("_wb_route_continue");
@@ -530,8 +577,53 @@ impl UpstreamService {
         // 会让它悬空 —— 所以先取一份快照、再从它取两个读数值。
         let config = crate::server::config::current();
         let sanitize = config.sanitize_settings();
+        let privacy = config.privacy_settings();
+        if images.is_some() && privacy.settings.enabled {
+            return Err(GatewayError::bad_request(
+                "隐私脱敏已开启，图片生成与编辑接口不支持本地脱敏，未转发",
+            )
+            .with_code("privacy_unsupported_endpoint"));
+        }
+        if privacy.settings.enabled
+            && privacy.settings.ephemeral_placeholders
+            && native.as_ref().is_some_and(|n| {
+                n.protocol == crate::server::core::protocol::native::WireProtocol::Responses
+                    && crate::server::core::privacy::is_stateful_responses_request(&n.body)
+            })
+        {
+            return Err(GatewayError::bad_request(
+                "已开启「每次请求随机占位符」，不支持引用上游历史（previous_response_id / conversation）；请关闭该选项或发送完整上下文，未转发",
+            )
+            .with_code("privacy_stateful_responses"));
+        }
+        let privacy_vault = crate::server::core::privacy::RequestVault::for_ephemeral_mode(
+            privacy.settings.enabled && privacy.settings.ephemeral_placeholders,
+        );
+        let privacy_json_output = if let Some(native_req) = native.as_ref() {
+            crate::server::core::privacy::request_expects_json_output(
+                &native_req.body,
+                native_req.protocol,
+            )
+        } else {
+            crate::server::core::privacy::request_expects_json_output(
+                &upstream_body,
+                crate::server::core::protocol::native::WireProtocol::Chat,
+            )
+        };
         let developer_role_compat = config.developer_role_compat();
-        let prompt = config.prompt_plan();
+        let prompt_request = request.telemetry.prompt_request().unwrap_or_else(|| {
+            let snapshot = crate::server::config::client_identification::current();
+            let defaults = crate::server::core::client::ClientSettings::default();
+            let (_, evidence) = crate::server::core::client::identify(
+                crate::server::core::client::ClientEvidence::capture(&request.client_headers),
+                snapshot.settings.as_ref().unwrap_or(&defaults),
+            );
+            crate::server::core::prompt::rules::Request {
+                client: if evidence.client_id.is_empty() { "other".into() } else { evidence.client_id },
+                model: request.body.get("model").and_then(Value::as_str).unwrap_or("").into(),
+            }
+        });
+        let prompt = config.prompt_plan().with_request(&prompt_request);
         // 图片压缩设置是 `Copy`，拷一份随上下文带下去（不借用 config，省去生命周期约束）
         let image_compress = *config.image_compress_settings();
         // Key 的提供商白名单随请求带进转发上下文：它要活过整条转发链
@@ -547,16 +639,21 @@ impl UpstreamService {
         let proxy_override = request.proxy_override;
         let context = payload::ProviderContext {
             body: &upstream_body,
+            native: native.as_ref(),
             routing,
+            error_policy: config.error_policy_snapshot(),
             vision,
             direct_provider: resumed_vision.as_ref().map(|resumed| resumed.provider.clone()),
             direct_model: resumed_vision.as_ref().map(|resumed| resumed.model.clone()),
             compact_routed: compact_route.is_some(),
+            title_routed: title_route.is_some(),
             stream: request.stream,
             images,
             client_headers: &request.client_headers,
             telemetry: &request.telemetry,
             sanitize,
+            privacy: privacy.clone(),
+            privacy_vault: privacy_vault.clone(),
             developer_role_compat,
             image_compress,
             prompt,
@@ -571,8 +668,23 @@ impl UpstreamService {
         let outcome = if let Some(resumed) = resumed_vision {
             vision_compat::rewrite(outcome, &resumed.requested, self, request.telemetry.clone())
         } else { outcome };
-        Ok(if images.is_none() {
+        let outcome = if images.is_none() {
             usage_normalize::normalize_outcome(outcome, request.telemetry.clone())
+        } else {
+            outcome
+        };
+        let should_restore = images.is_none()
+            && privacy.settings.enabled
+            && privacy.settings.reversible
+            && (request.telemetry.needs_privacy_restore()
+                || (!privacy_vault.is_ephemeral() && privacy_vault.stats() > 0));
+        Ok(if should_restore {
+            crate::server::core::privacy::unmask_outcome_with_options(
+                outcome,
+                request.telemetry.clone(),
+                privacy_vault,
+                privacy_json_output,
+            )
         } else {
             outcome
         })
@@ -633,18 +745,28 @@ impl UpstreamService {
         if signal.is_done() {
             return;
         }
+        let wait_started = std::time::Instant::now();
         let wait = tokio::time::timeout(Duration::from_millis(INFLIGHT_WAIT_MS), notified);
         tokio::pin!(wait);
-        match cancel {
+        let timed_out = match cancel {
             // 排队期间被手动终止：立即醒来（返回后由 begin_slot 放弃占位、
             // 转发链在循环顶收尾）
             Some(token) => tokio::select! {
-                _ = &mut wait => {}
-                _ = token.cancelled() => {}
+                result = &mut wait => result.is_err(),
+                _ = token.cancelled() => false,
             },
-            None => {
-                let _ = wait.await;
-            }
+            None => wait.await.is_err(),
+        };
+        if timed_out {
+            logging::log_with_level(
+                "[Upstream]",
+                &format!(
+                    "⚠️ 相同请求去重排队已达 {}s 上限（等待 {}ms），停止等待并继续转发",
+                    INFLIGHT_WAIT_MS / 1000,
+                    wait_started.elapsed().as_millis(),
+                ),
+                "warn",
+            );
         }
     }
 }
@@ -687,7 +809,7 @@ pub struct ForwardStream {
     /// 转换后 poll_next 只拿得到文案）；`from_translated`（翻译协议）的转换层
     /// 同样上抛 io::Error。两个来源在 poll_next 里共用同一条「错误帧 + [DONE]」
     /// 收尾，描述口径也一致。
-    inner: futures::stream::BoxStream<'static, Result<Bytes, std::io::Error>>,
+    inner: Option<futures::stream::BoxStream<'static, Result<Bytes, std::io::Error>>>,
     coalescer: ReasoningCoalescer,
     /// 上游已结束（不再 poll 上游，只把 pending 吐完）
     upstream_done: bool,
@@ -781,7 +903,7 @@ impl ForwardStream {
         // 连接不关闭、一直等在那里（详见 `cancellable` 的说明）。
         let inner = cancellation::cancellable(inner, telemetry.cancel_token());
         Self {
-            inner,
+            inner: Some(inner),
             coalescer: ReasoningCoalescer::with_telemetry(telemetry.clone())
                 .with_policy(policy),
             upstream_done: false,
@@ -811,9 +933,15 @@ impl Stream for ForwardStream {
             if self.upstream_done {
                 return std::task::Poll::Ready(None);
             }
-            match self.inner.poll_next_unpin(context) {
+            let next = match self.inner.as_mut() {
+                Some(inner) => inner.poll_next_unpin(context),
+                None => std::task::Poll::Ready(None),
+            };
+            match next {
                 std::task::Poll::Pending => return std::task::Poll::Pending,
                 std::task::Poll::Ready(None) => {
+                    // 先释放真实来源，再排收尾帧；外层记账槽仍保留到响应流结束。
+                    drop(self.inner.take());
                     self.upstream_done = true;
                     // 先把还原器压住的半截前缀吐出来（它本来就不是占位符），
                     // 再冲刷合并器 —— 否则流尾那几个字节会被静默吞掉
@@ -857,6 +985,7 @@ impl Stream for ForwardStream {
                     // 上游流式传输中断：那是**正常路径**（客户端断开、上游主动结束），
                     // 不 panic。先把已累积的 reasoning 冲刷出去，再补上
                     // 「错误帧 + [DONE]」收尾（与 Node 一致）。
+                    drop(self.inner.take());
                     self.upstream_done = true;
                     // 压住的半截前缀先吐出来（宁可多几个字节，也不能吞掉正文）
                     let tail = self.restorer.finish();

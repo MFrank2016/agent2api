@@ -6,6 +6,12 @@ use crate::server::core::beijing;
 pub(super) const LEDGER_KIND: &str = "dailyCheckin";
 const LEDGER_KEY: &str = "pluginLedger.dailyCheckin";
 
+pub(super) fn doubao_status(record: &StoredAccount) -> Option<Value> {
+    if record.provider() != "doubaowork" { return None; }
+    let entry = record.get("pluginState")?.get("host:doubaowork:daily-confirmation")?;
+    super::sql::credential_version::doubao_state::public_status(entry)
+}
+
 pub(super) fn record_status(record: &StoredAccount) -> Option<&Value> {
     record.get(LEDGER_KEY).filter(|value| {
         (rolling_until(value).is_some() || value.get("at").and_then(Value::as_i64)
@@ -21,6 +27,9 @@ pub(crate) fn rolling_until(value: &Value) -> Option<i64> {
 }
 
 pub(super) fn completed(record: &StoredAccount) -> bool {
+    if let Some(status) = doubao_status(record) {
+        return status.get("completed").and_then(Value::as_bool) == Some(true);
+    }
     if let Some(status) = record_status(record) {
         if let Some(until) = rolling_until(status) {
             return until > crate::server::logging::now_ms() && status.get("completed").and_then(Value::as_bool) == Some(true);
@@ -43,7 +52,7 @@ pub(super) fn apply(record: &mut StoredAccount, value: &Value) -> Result<(), Str
     let completed = value.get("completed").and_then(Value::as_bool)
         .ok_or_else(|| "每日签到状态缺少完成标记".to_string())?;
     if value.get("kind").and_then(Value::as_str) == Some("rolling")
-        && !rolling_until(value).is_some_and(|until| until > at && until <= at + 7 * 86_400_000)
+        && !rolling_until(value).is_some_and(|until| until > at && until <= at + 366 * 86_400_000)
     {
         return Err("滚动签到状态缺少有效的下次领取时间".into());
     }

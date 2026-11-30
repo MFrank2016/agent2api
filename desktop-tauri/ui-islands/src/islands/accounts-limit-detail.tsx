@@ -49,10 +49,6 @@ export type LimitRow = {
   reset: string
   /** 第二行右半：上游给的原因（可能为空） */
   reason: string
-  /** 原因标签：额度不足 / 额度 / 限流 / 套餐 / 验证（旧记录回落「限流」） */
-  reasonLabel: string
-  /** 作用域标签：账号级 / 模型级（旧记录回落「模型级」） */
-  scopeLabel: string
   /** 悬停全文（相对 + 绝对 + 原因 + 这条标记怎么解除） */
   title: string
   /** 冷却进度（0–100）；读不到触发时刻时 null = 不画线 */
@@ -79,33 +75,6 @@ function waitText(remainingMs: number): string {
 }
 
 /**
- * 后端 `rateLimits[model].reason` → 界面标签。
- *
- * 缺失 / 未知一律回落「限流」：旧版本落盘的记录只有 status / message，升级后不该
- * 因为多了个字段就换一套说法；而 `rate` 本身也正是历史上这条记录的默认含义。
- */
-function reasonLabelOf(reason: string | undefined): string {
-  switch (reason) {
-    case 'credit': return t('额度不足')
-    case 'quota': return t('额度')
-    case 'rate': return t('限流')
-    case 'plan': return t('套餐')
-    case 'verification': return t('验证')
-    default: return t('限流')
-  }
-}
-
-/**
- * 后端 `rateLimits[model].scope` → 界面标签。
- *
- * 只有显式 `account` 才是账号级；缺失（旧记录）与未知值都按历史行为当作模型级 ——
- * 那时一条冷却只停一个模型，不能反过来把整号说成停用。
- */
-function scopeLabelOf(scope: string | undefined): string {
-  return scope === 'account' ? t('账号级') : t('模型级')
-}
-
-/**
  * 账号**当前生效**的限流记录 → 明细行。
  *
  * 顺序照 `activeLimits` 给的（按恢复时间升序，最早恢复的排最前）：先回来的排最前，
@@ -118,9 +87,8 @@ export function limitRowsOf(account: AccountRecord | null | undefined): LimitRow
     const started = Number(entry.at)
     const reset = formatResetText(entry.resetAt)
     const unknown = reset === RESET_UNKNOWN
-    const reason = entry.message || (entry.status ? t('上游返回 {status}', { status: entry.status }) : '')
-    const reasonLabel = reasonLabelOf(entry.reason)
-    const scopeLabel = scopeLabelOf(entry.scope)
+    const reason = [entry.message || (entry.status ? t('上游返回 {status}', { status: entry.status }) : ''),
+      entry.timeSource === 'upstream' ? t('冷却来自上游时间') : entry.timeSource === 'fallback' ? t('冷却来自本机估算') : ''].filter(Boolean).join(' · ')
     const span = resetAt - started
     const progress = started > 0 && Number.isFinite(span) && span > 0
       ? Math.max(0, Math.min(100, ((now - started) / span) * 100))
@@ -133,11 +101,8 @@ export function limitRowsOf(account: AccountRecord | null | undefined): LimitRow
       tone: unknown ? 'muted' : 'warn',
       reset: resetLine,
       reason,
-      reasonLabel,
-      scopeLabel,
       title: [
         entry.model,
-        `${reasonLabel} · ${scopeLabel}`,
         wait,
         resetLine,
         reason,
@@ -178,6 +143,10 @@ export function LimitDetailButton({ accountName, rows, count, cooldown, soonest,
   }, [])
   const initialFocus = React.useCallback(() => boxRef.current ?? null, [])
 
+  const balancePaused = cooldown?.kind === 'balance'
+  const cooldownLabel = balancePaused ? t('余额不足暂停') : cooldown?.scope === 'provider' ? t('提供商共享冷却') : t('账号冷却')
+  const cooldownTitle = balancePaused ? t('上游已报余额不足 · 暂停派单') : cooldownLabel
+  const cooldownSource = cooldown?.timeSource === 'upstream' ? t('冷却来自上游时间') : cooldown?.timeSource === 'fallback' ? t('冷却来自本机估算') : ''
   const earliest = soonest === RESET_UNKNOWN ? t('待定') : soonest
 
   return (
@@ -187,7 +156,7 @@ export function LimitDetailButton({ accountName, rows, count, cooldown, soonest,
           render={<Button size='default' variant='ghost' type='button' className='usage-toggle warn'
             title={cooldown ? t('点击查看账号冷却与模型限流明细') : t('点击查看各模型的限流明细')} aria-label={t('限流明细')} />}
         >
-          <span className='val'>{cooldown ? t('账号冷却') : t('{n} 个模型', { n: count })}</span>
+          <span className='val'>{cooldown ? cooldownLabel : t('{n} 个模型', { n: count })}</span>
           <span className='caret' aria-hidden>▾</span>
         </PopoverTrigger>
         {/* `align='center'`：与「积分明细」同一处置（理由见 accounts-credit-detail
@@ -200,12 +169,12 @@ export function LimitDetailButton({ accountName, rows, count, cooldown, soonest,
             {cooldown ? (
               <div className='usage-pop-row'>
                 <div className='usage-pop-line'>
-                  <span className='usage-pop-name'>{t('账号冷却')}</span>
+                  <span className='usage-pop-name'>{cooldownTitle}</span>
                   <span className='usage-pop-view warn'>{waitText(cooldown.resetAt - Date.now())}</span>
                 </div>
                 <div className='lp-pop-subline'>
                   <span className='lp-pop-reason'>
-                    {t('{time} 恢复', { time: soonest })}{cooldown.message ? ` · ${cooldown.message}` : ''}
+                    {t('{time} 恢复', { time: soonest })}{cooldown.message ? ` · ${cooldown.message}` : ''}{cooldownSource ? ` · ${cooldownSource}` : ''}
                   </span>
                 </div>
               </div>
@@ -217,10 +186,6 @@ export function LimitDetailButton({ accountName, rows, count, cooldown, soonest,
                   <span className={`usage-pop-view ${row.tone}`}>{row.wait}</span>
                 </div>
                 <div className='lp-pop-subline'>
-                  <span className='lp-pop-tags'>
-                    <span className='lp-pop-tag'>{row.reasonLabel}</span>
-                    <span className='lp-pop-tag'>{row.scopeLabel}</span>
-                  </span>
                   <span className='lp-pop-reason'>
                     {row.reset ? `${row.reset} · ` : ''}{row.reason}
                   </span>
@@ -236,7 +201,9 @@ export function LimitDetailButton({ accountName, rows, count, cooldown, soonest,
             ))}
             <div className='lp-pop-foot'>
               <span className='lp-pop-note'>{cooldown
-                ? t('账号全部模型暂时停止转发 · 到恢复时间自动解除')
+                ? balancePaused
+                  ? t('余额回升后自动恢复，也可手动清除')
+                  : cooldown.scope === 'provider' ? t('同一提供商的账号暂时停止转发 · 到恢复时间自动解除') : t('账号全部模型暂时停止转发 · 到恢复时间自动解除')
                 : t('{n} 个模型限流中 · 到恢复时间自动解除', { n: count })}</span>
               <Button variant='outline' size='xs' title={t('清除该账号的冷却与全部模型限流标记')}
                 onClick={() => onClear('')}>{t('全部清除')}</Button>
@@ -244,7 +211,7 @@ export function LimitDetailButton({ accountName, rows, count, cooldown, soonest,
           </div>
         </PopoverContent>
       </Popover>
-      <span className='lim-sub' title={cooldown ? t('账号冷却') : t('最早恢复')}>
+      <span className='lim-sub' title={cooldown ? cooldownLabel : t('最早恢复')}>
         {cooldown ? t('{time} 恢复', { time: earliest }) : t('最早 {soonest} 恢复', { soonest: earliest })}
       </span>
     </>

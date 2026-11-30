@@ -72,33 +72,16 @@ async fn mock_upstream(
 //
 // 因此在改前的代码上第 1、4 条必红；第 2、3 条是「修复没有过头」的对照组。
 
-static TEMP_SEQ: AtomicUsize = AtomicUsize::new(0);
-
-/// 临时库目录，Drop 时删除。
-///
-/// 刻意不在建库前删了事：文件名带 pid，下一轮 pid 变了就永远删不到（曾在一台机器上
-/// 攒出几百份）。调用方按 `let (_dir, service, id) = temp_service();` 接 —— 局部变量
-/// 逆序析构，先关库再删目录。
-struct TempDbDir(std::path::PathBuf);
-
-impl Drop for TempDbDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// 一份临时库 + 挂在其上的 [`UpstreamService`] + 里面唯一那条账号的 id。
 ///
 /// 不发任何网络请求：记账与读回都只碰存储层，与转发选路用的是同一份读写口径。
-fn temp_service() -> (TempDbDir, UpstreamService, String) {
+fn temp_service() -> (tempfile::TempDir, UpstreamService, String) {
     use crate::server::core::account_store::AccountStore;
     use crate::server::core::auth::AuthService;
     use crate::server::db::Db;
 
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("pl-quota-{}-{seq}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let store = AccountStore::with_db(Some(Db::open(&dir.join("agent2api.db")).expect("临时库应当能建起来")));
+    let dir = tempfile::tempdir().expect("应当能创建临时数据库目录");
+    let store = AccountStore::with_db(Some(Db::open(&dir.path().join("agent2api.db")).expect("临时库应当能建起来")));
     let saved = store
         .add_account(
             &json!({"auth": {"accessToken": "at"}, "account": {"uid": "quota-1"}}),
@@ -108,7 +91,7 @@ fn temp_service() -> (TempDbDir, UpstreamService, String) {
         .expect("临时账号应当能建起来");
     let id = saved["id"].as_str().expect("公开形态应带 id").to_string();
     let service = UpstreamService::new(store.clone(), AuthService::for_store(store));
-    (TempDbDir(dir), service, id)
+    (dir, service, id)
 }
 
 /// 本家分类结果 → 记账名单（只取本次这一个键，绕开目录缓存的全局态）。
@@ -957,7 +940,6 @@ async fn a_real_413_response_is_sent_once_and_handed_back() {
         &mut budget,
         Some(&capture),
         &telemetry,
-        false,
         None,
         None,
     )
@@ -1283,8 +1265,9 @@ fn reserve_is_only_reached_after_the_kept_account_is_tried() {
     }
     let keys = rotate::CooldownKeys::new("m");
     let providers = [PROVIDER];
+    let routing = crate::server::core::upstream::route_context::RequestRouting::capture("m", &service.store);
 
-    let first = rotate::pick_next_account(&service, &providers, &keys, &[], None)
+    let first = rotate::pick_next_account(&service, &providers, &keys, &[], None, &routing)
         .expect("队首应当有可用账号");
     assert_eq!(
         first.get("id").and_then(Value::as_str),
@@ -1293,7 +1276,7 @@ fn reserve_is_only_reached_after_the_kept_account_is_tried() {
     );
 
     let after_failure =
-        rotate::pick_next_account(&service, &providers, &keys, &[kept.clone()], None)
+        rotate::pick_next_account(&service, &providers, &keys, &[kept.clone()], None, &routing)
             .expect("kept 失败顺延后储备应当被提升");
     assert_eq!(
         after_failure.get("id").and_then(Value::as_str),
@@ -1532,6 +1515,9 @@ async fn stateful_provider_refuses_to_send_when_masking_is_enabled() {
     );
     let ctx = ProviderContext {
         body: &body,
+        native: None,
+        error_policy: std::sync::Arc::new(crate::server::config::error_policy::ErrorPolicySnapshot::default()),
+        title_routed: false,
         routing: crate::server::core::upstream::route_context::RequestRouting::capture("m", &service.store),
         compact_routed: false,
         stream: false,
@@ -1572,6 +1558,7 @@ async fn stateful_provider_refuses_to_send_when_masking_is_enabled() {
         &mut slot,
         &mut connections,
         false,
+        &mut RetryBudget::new(3),
     )
     .await
     {

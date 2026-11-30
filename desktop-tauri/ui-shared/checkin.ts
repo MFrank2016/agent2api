@@ -1,4 +1,5 @@
 import type { CampaignEntry } from './checkin-campaign-types'
+import type { PluginTaskRow } from './plugin-task-types'
 
 export type DailyCheckinStatus = 'claimed' | 'done' | 'confirming' | 'inactive' | 'ineligible' | 'captcha' | 'failed'
 
@@ -41,14 +42,14 @@ export type ProviderGroup = {
 
 export type OutOfScope = { label: string; reason: string; count: number }
 
-export type CheckinSection = 'daily' | 'onboarding' | 'plans' | 'growth'
+export type CheckinSection = 'daily' | 'benefits'
 
 export const CHECKIN_SECTION_OPTIONS = [
   { value: 'daily', label: '每日签到' },
-  { value: 'onboarding', label: '新手福利' },
-  { value: 'plans', label: '活动福利' },
-  { value: 'growth', label: '成长任务' },
+  { value: 'benefits', label: '福利与任务' },
 ] as const
+
+export type BenefitKind = 'all' | 'onboarding' | 'activity' | 'growth'
 
 export type OnboardingSettlement = {
   at: number
@@ -158,6 +159,53 @@ export type ScheduleEntry = {
   lastResult: CheckinResult | null
 }
 
+export type ActivityStepFailure = {
+  model?: string
+  status?: number
+  message?: string
+  msg?: string
+}
+
+export type ActivityStepResult = {
+  succeeded?: boolean
+  uncertain?: boolean
+  model?: string | null
+  conversationId?: string | null
+  msg?: string | null
+  failures?: ActivityStepFailure[]
+}
+
+export type ActivityStepSnapshot = {
+  day?: string | null
+  done?: boolean
+  pending?: boolean
+  model?: string | null
+  at?: number | null
+  reason?: string | null
+  status?: number | null
+  resetAt?: number | null
+}
+
+export type ActivityRunStatus = {
+  job?: {
+    running?: boolean
+    cancelled?: boolean
+    startedAt?: number | null
+    finishedAt?: number | null
+    until?: number | null
+  } | null
+  last?: {
+    at?: number | null
+    claim?: CheckinResultRow['claim']
+    activity?: CheckinResultRow['activity']
+  } | null
+  steps?: {
+    model?: ActivityStepSnapshot | null
+    web?: ActivityStepSnapshot | null
+    report?: ActivityStepSnapshot | null
+  } | null
+} | null
+
 export type CheckinResultRow = {
   id?: string
   name?: string
@@ -173,10 +221,15 @@ export type CheckinResultRow = {
     points?: number
   } | null
   activity?: {
-    error?: string
+    mode?: string | null
+    error?: string | null
+    summary?: string | null
+    modelCallsSkipped?: boolean
     pokeSucceeded?: boolean
-    report?: { succeeded?: boolean }
-    webConversation?: { succeeded?: boolean }
+    pokeModel?: string | null
+    poke?: ActivityStepResult | null
+    report?: { succeeded?: boolean; uncertain?: boolean; streakDays?: number | null; msg?: string | null } | null
+    webConversation?: ActivityStepResult | null
   } | null
 }
 
@@ -214,6 +267,22 @@ export type AutoState = {
   /** 缺省补签时刻（「补签时刻」输入框的 placeholder） */
   defaultRetryTime?: string
   schedules: ScheduleEntry[]
+  /** LobsterAI 令牌保活（后端 `autoCheckin.lobsteraiKeepalive`；缺失 = 缺省开启） */
+  lobsteraiKeepalive?: LobsteraiKeepaliveState
+}
+
+/**
+ * LobsterAI（有道龙虾）令牌保活的配置。
+ *
+ * 与旅行同构：独立于多条目定时签到的一条链路，有自己的开关与触发时刻
+ * （`time`，北京时间），到点替全部 LobsterAI 账号主动续期一次 access token。
+ * **缺失 = 缺省开启**（默认 22:00），所以界面读 `enabled !== false`。
+ */
+export type LobsteraiKeepaliveState = {
+  enabled: boolean
+  time: string
+  lastFiredDate?: string | null
+  lastResult?: CheckinResult | null
 }
 
 export type KeepaliveState = {
@@ -226,6 +295,7 @@ export type KeepaliveState = {
 }
 
 export type TravelState = {
+  engine?: 'wasm_tasks'
   enabled: boolean
   available?: boolean
   pausedReason?: string | null
@@ -289,7 +359,9 @@ export type CheckinCenter = {
   auto: AutoState
   keepalive: KeepaliveState
   travel: TravelState
+  pluginTasks?: PluginTaskRow[]
   history: HistoryRow[]
+  recordsTotal?: number
   adminPanels: string[]
   checkinFeatures: Record<string, {
     description?: string | null

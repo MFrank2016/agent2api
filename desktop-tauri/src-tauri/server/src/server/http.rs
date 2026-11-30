@@ -40,6 +40,7 @@ use axum::{Json, Router};
 use serde_json::{json, Value};
 
 use crate::server::api;
+use crate::server::config;
 use crate::server::errors;
 use crate::server::logging;
 use crate::server::ServerState;
@@ -79,6 +80,10 @@ async fn retired_proxy_feature() -> Response {
     errors::management_error(410, crate::server::core::proxy_pool::RETIRED_HINT)
 }
 
+async fn retired_provider_login() -> Response {
+    errors::management_error(410, "请从添加账号页面选择当前提供商声明的登录方式；旧版默认登录入口已停止支持。")
+}
+
 pub fn router(state: ServerState) -> Router {
     panel_router(state.clone()).merge(gateway_router(state))
 }
@@ -105,18 +110,26 @@ pub fn panel_router(state: ServerState) -> Router {
         // 凭证（setup / login），要么凭证本身就是它们的主张（refresh 带
         // refresh cookie、logout 撤自己的会话），挂 public 由端点自理。
         .route("/api/panel/status", get(api::panel::panel_status))
+        .route("/api/panel/branding", get(api::branding::get))
+        .route("/api/panel/branding/logo", get(api::branding::logo))
         .route("/api/panel/setup", post(api::panel::panel_setup))
         .route("/api/panel/refresh", post(api::panel::panel_refresh))
         .route("/api/panel/logout", post(api::panel::panel_logout))
         // ALTCHA 领题：与 status / setup 同为「认证边界」端点 —— 领题时
         // 用户还没有任何凭证（开关关闭时回 400，前端跳过校验）
         .route("/api/panel/captcha", get(api::panel::captcha_challenge))
+        .route("/api/panel/turnstile", get(super::panel_captcha::widget))
         // 会话传输探测（登录页连打两发）：同为 public —— 探测在登录之前，
         // 只种/读一枚 60 秒寿命的探针 cookie，不建立会话、不校验值
         // （见 api::panel::cookie_probe）
         // any 而不是 get：探针要与登录**同动词**（POST）—— 有的中转按方法
         // 区别对待 Set-Cookie，只测 GET 会误报「cookie 通道完好」
         .route("/api/panel/cookie-probe", any(api::panel::cookie_probe))
+        .route("/api/panel/oauth/start", get(api::panel_oauth::get_oauth_start))
+        .route("/api/panel/oauth/start-url", post(api::panel_oauth::post_oauth_start_url))
+        .route("/api/panel/oauth/poll", get(api::panel_oauth::get_oauth_poll))
+        .route("/api/panel/oauth/callback", get(api::panel_oauth::get_oauth_callback))
+        .route("/api/panel/oauth/exchange", post(api::panel_oauth::post_oauth_exchange))
         // CatPaw 网页登录的回调路由已随实现搬到插件：它的登录是**双通道**
         // （插件自己 bind 的 loopback 回调 + 上游 poll-token 兜底），回调落在
         // 插件进程的端口上，不再经过网关的 `/api/session/login/*`。
@@ -124,6 +137,8 @@ pub fn panel_router(state: ServerState) -> Router {
         // 浏览器把授权码以 GET 查询串带回当前面板。调用方是上游授权页，不能
         // 携带管理 API Key，因此由一次性任务 state 保护。参数形状不看 provider
         // —— 网关只转发查询串，解释权在插件。
+        .route("/api/session/login/wasm-callback", get(api::plugin_login::callback))
+        .route("/auth/callback-accio", get(api::plugin_login::callback))
         .route(
             "/api/session/login/remote-callback",
             get(api::session::login_remote_callback),
@@ -211,7 +226,9 @@ pub fn panel_router(state: ServerState) -> Router {
         // 挂在 `{pack}` 路由之前：`runtime` 不能被当成包 id（它不含 `/ui/`，
         // 两条路由实际不会冲突，但顺序上先声明更不容易在将来被误改）。
         // 不挂 protected 的理由与上面那条逐字相同。
-        .route("/plugins/runtime/{*rest}", get(api::plugin_theme::serve));
+        .route("/plugins/runtime/{*rest}", get(api::plugin_theme::serve))
+        // 仅按内容摘要提供已缓存图片；公开读取不触发下载，也不接受磁盘路径。
+        .route("/plugins/script-icons/{file}", get(api::plugin_icons::serve));
 
     // 需鉴权：Node 版对这些路径都调用了 checkApiKey
     let protected = Router::new()
@@ -219,6 +236,7 @@ pub fn panel_router(state: ServerState) -> Router {
         // 昵称、各家健康状态、路由中的账号等部署信息（字段清单见 session.rs），
         // 桌面壳的请求由壳带第一把 Key（gateway::request_builder）不受影响。
         .route("/api/session", get(api::session::get_session))
+        .route("/api/panel/events", get(api::panel_events::events))
         .route(
             "/api/config",
             get(api::config_api::get_config)
@@ -256,6 +274,11 @@ pub fn panel_router(state: ServerState) -> Router {
         .route(
             "/api/stats/requests/filters",
             get(api::stats_api::stats_request_filters),
+        )
+        // 单条请求的完整详情（列表页走轻量列，点开详情或悬停标签时按需查完整大字段）。
+        .route(
+            "/api/stats/requests/detail",
+            get(api::stats_api::stats_request_detail),
         )
         // 单条请求的原始正文（预览对话详情弹窗的数据源）。同样要排在通配之前
         .route(
@@ -331,6 +354,7 @@ pub fn panel_router(state: ServerState) -> Router {
             "/api/routing",
             get(api::routing_api::get_routing).put(api::routing_api::put_routing),
         )
+        .route("/api/routing/errors", get(api::routing_errors::get).put(api::routing_errors::put))
         .route("/api/routing/queue", get(api::routing_api::get_routing_queue))
         .route("/api/routing/workspace", get(api::routing_workspace::get_workspace))
         .route("/api/routing/groups", get(api::routing_groups::get_groups).put(api::routing_groups::put_group))
@@ -440,6 +464,11 @@ pub fn panel_router(state: ServerState) -> Router {
         .route("/api/agents/preview", post(api::agents::preview_profile))
         .route("/api/agents/restore", post(api::agents::restore_client))
         .route("/api/agents/import", post(api::agents::import_client))
+        .route(
+            "/api/agents/local-direct",
+            get(api::agents::get_local_direct).put(api::agents::update_local_direct),
+        )
+        .route("/api/agents/local-direct/sync", post(api::agents::sync_local_direct))
         .route("/api/agents/{id}/resources", get(api::agent_resources::get))
         .route("/api/agents/{id}/resources/preview", post(api::agent_resources::preview))
         .route("/api/agents/{id}/resources/apply", post(api::agent_resources::apply))
@@ -492,12 +521,13 @@ pub fn panel_router(state: ServerState) -> Router {
             "/api/sidebar-layout",
             get(api::sidebar_layout::get_layout).put(api::sidebar_layout::put_layout),
         )
-        // ── 出网代理（Clash Verge 实时读取 + 出口连通性测试 + 代理池）──
+        // ── 出网代理（EasyClash 实时读取 + 出口连通性测试 + 代理池）──
         // /api/proxies 与 /api/proxies/pool* 之外（如 /api/proxies/zzz）不注册
         // → 落到全局 404 兜底，与 Node 版「前缀判定不通过 → 全局兜底」一致。
         // pool 各条都是固定路径（id 走 body / query，不用 {id} 段 ——
         // 理由见 api::proxies 的模块头），方法判定在 proxies_entry 里。
         .route("/api/proxies", any(api::accounts::proxies_entry))
+        .route("/api/proxies/system", any(api::accounts::proxies_entry))
         .route("/api/proxies/test", any(api::accounts::proxies_entry))
         .route("/api/proxies/pool", any(api::accounts::proxies_entry))
         .route("/api/proxies/pool/update", any(api::accounts::proxies_entry))
@@ -529,66 +559,30 @@ pub fn panel_router(state: ServerState) -> Router {
             "/api/checkin-keepalive",
             get(api::billing::get_keepalive).post(api::billing::save_keepalive),
         )
-        // WorkBuddy 国际版日活任务的手动粒度入口（保活 / 领取 / 保活+领取）
+        // WorkBuddy 国际版日活任务的手动粒度入口（保活 / 领取 / 保活+领取）及详情/解锁
         .route("/api/checkin-activity", post(api::billing::run_activity))
+        .route("/api/checkin-activity/status", get(api::billing::activity_status))
+        .route("/api/checkin-activity/reset", post(api::billing::reset_activity))
         // ── 会话与登录 ──
         // 只读动态登录元数据也必须走管理面鉴权；不是任意 admin.action 通道。
         .route("/api/session/login/methods", get(api::session::login_methods))
         .route("/api/session/login/start", post(api::session::login_start))
         .route("/api/session/login/wait", get(api::session::login_wait))
+        .route("/api/session/login/interaction", get(api::plugin_login::get).post(api::plugin_login::submit))
         .route("/api/session/login/cancel", post(api::session::login_cancel))
           // 网页登录的回调入口：壳侧登录窗口或远程网页面板把回调地址原样
           // POST 到这里（Tauri 不能像 Electron 那样在会话里注册协议处理器，
           // 见 api::session::login_callback 的说明）。与其他 login/* 一样在
           // protected 组 —— 它写账号库，必须过 API Key。
         .route("/api/session/login/callback", post(api::session::login_callback))
-        // AutoClaw 的手机号验证码登录（**不是**网页登录，见 api::session 模块头）：
-        // 上游没有授权码 / 回调这条路，登录就是「发码 → 用码换 token」两次请求，
-        // 因此不需要登录窗口与轮询。两条都挂 protected —— 它们都写账号库，
-        // 与上面 callback 同一判据。
-        .route(
-            "/api/session/login/sms/send",
-            post(api::session::login_sms_send),
-        )
-        .route(
-            "/api/session/login/sms/verify",
-            post(api::session::login_sms_verify),
-        )
-        // Loomy 的手机号验证码登录（同样两段、同样 protected：都写账号库）。
-        // 与上面那对分开挂是刻意的：两条链路的签名 / 站点 / 错误码完全不同，
-        // 合成一个端点会需要在 handler 里按 provider 分叉。
-        .route(
-            "/api/session/login/loomy/sms/send",
-            post(api::session::login_loomy_sms_send),
-        )
-        .route(
-            "/api/session/login/loomy/sms/verify",
-            post(api::session::login_loomy_sms_verify),
-        )
-        // Tabbit 国内站的手机号验证码登录（同样两段、同样 protected）。
-        // 国际站不支持短信登录，插件只开了国内站的 `login.sms-*` 动作。
-        .route(
-            "/api/session/login/tabbit/sms/send",
-            post(api::session::login_tabbit_sms_send),
-        )
-        .route(
-            "/api/session/login/tabbit/sms/verify",
-            post(api::session::login_tabbit_sms_verify),
-        )
-        // AutoClaw OAuth 网页登录（**国际版**的官方主方式）。两段都挂 protected
-        // —— 它们要带验证码参数去打上游、并往任务表里登记一次登录，与 sms/*
-        // 同级敏感。第三段（loopback 回调）**不再经过网关**：插件自己借 z.ai
-        // 登记的端口收下它，网关按 `pollIntervalMs` 问 `login.poll`
-        // （见插件 `autoclaw/web_login.rs`）。
-        .route(
-            "/api/session/login/oauth/captcha-config",
-            get(api::session::login_oauth_captcha_config)
-                .post(api::session::login_oauth_captcha_config),
-        )
-        .route(
-            "/api/session/login/oauth/start",
-            post(api::session::login_oauth_start),
-        )
+        .route("/api/session/login/sms/send", any(retired_provider_login))
+        .route("/api/session/login/sms/verify", any(retired_provider_login))
+        .route("/api/session/login/loomy/sms/send", any(retired_provider_login))
+        .route("/api/session/login/loomy/sms/verify", any(retired_provider_login))
+        .route("/api/session/login/tabbit/sms/send", any(retired_provider_login))
+        .route("/api/session/login/tabbit/sms/verify", any(retired_provider_login))
+        .route("/api/session/login/oauth/captcha-config", any(retired_provider_login))
+        .route("/api/session/login/oauth/start", any(retired_provider_login))
         .route("/api/session/refresh", post(api::session::session_refresh))
         .route("/api/session/logout", post(api::session::session_logout))
         .route("/auth/login", post(api::session::auth_login))
@@ -606,6 +600,7 @@ pub fn panel_router(state: ServerState) -> Router {
         // 模型管理（启停 / 隐藏 / 映射）与网关 Key 列表：都是写配置的管理接口，挂 protected
         .route("/api/models/manage", get(api::model_manage::get_manage))
         .route("/api/models/compact-routes", get(api::compact_routes::get_routes).put(api::compact_routes::put_routes))
+        .route("/api/models/title-routes", get(api::title_routes::get_routes).put(api::title_routes::put_routes))
         .route("/api/models/state", post(api::model_manage::set_state))
         .route("/api/models/mappings", post(api::model_manage::add_mapping))
         .route("/api/models/mappings/remove", post(api::model_manage::remove_mapping))
@@ -639,7 +634,6 @@ pub fn panel_router(state: ServerState) -> Router {
             get(api::assistant::get_config).put(api::assistant::put_config),
         )
         .route("/api/assistant/chat", post(api::assistant::chat))
-        .merge(api::assistant_coding::routes(state.clone()))
         .route("/api/assistant/images/generations", post(api::assistant_images::generations))
         .route("/api/assistant/images/edits", post(api::assistant_images::edits))
         .route("/api/assistant/images/files/{id}", get(api::assistant_images::download))
@@ -700,19 +694,79 @@ pub fn panel_router(state: ServerState) -> Router {
             "/api/custom-providers/fetch-models",
             post(api::custom_providers::fetch_custom_models),
         )
+        .route("/api/provider-settings", get(api::plugin_provider_settings::list).patch(api::plugin_provider_settings::configure))
+        .route("/api/provider-settings/upstream-sync", post(api::plugin_provider_settings::sync_upstream))
         .route("/api/model-access/models", get(api::model_access::models))
         .route("/api/model-access/keys", get(api::model_access::list_keys))
         .route("/api/keys", get(api::keys_api::list_keys).post(api::keys_api::create_key))
         .route("/api/keys/{id}", patch(api::keys_api::update_key).delete(api::keys_api::delete_key))
+        .route("/api/keys/{id}/reset-usage", post(api::keys_api::reset_key_usage))
         // ── 提供商插件包（一级菜单「提供商插件」）──
         // 各家 provider 的转发与账号实现都在用户安装的插件里。这些管理接口
         // **全部挂 protected**：装插件等于允许本机跑任意代码，与备份导入同级敏感。
         // 安装的 Bytes 提取器读取最终扩展：局部有限上限后写覆盖外层 32 MiB。
         .route("/api/plugins", get(api::plugins::list))
+        .route("/api/plugins/startup", get(api::plugins::startup))
+        .route("/api/plugins/tasks", get(api::plugin_tasks::list).patch(api::plugin_tasks::configure))
+        .route("/api/plugins/tasks/run", post(api::plugin_tasks::run))
+        .route("/api/task-plugins", get(api::task_plugins::list).post(api::task_plugins::create))
+        .route("/api/task-plugins/import", post(api::task_plugins::import_plugin))
+        .route("/api/task-plugins/install-store", post(api::task_plugins::install_store))
+        .route("/api/task-plugins/parse", post(api::task_plugins::parse_script))
+        .route("/api/task-plugins/preview", post(api::task_plugins::preview))
+        .route(
+            "/api/task-plugins/{id}",
+            axum::routing::put(api::task_plugins::update)
+                .patch(api::task_plugins::patch)
+                .post(api::task_plugins::patch)
+                .delete(api::task_plugins::remove),
+        )
+        .route("/api/task-plugins/{id}/export", get(api::task_plugins::export_single))
+        .route("/api/task-plugins/{id}/permissions", post(api::task_plugins::patch))
+        .route("/api/task-jobs", get(api::task_jobs::list).post(api::task_jobs::create))
+        .route("/api/task-jobs/validate-cron", post(api::task_jobs::validate_cron))
+        .route("/api/task-jobs/cron-preview", post(api::task_jobs::cron_preview))
+        .route(
+            "/api/task-jobs/{id}",
+            axum::routing::put(api::task_jobs::update)
+                .patch(api::task_jobs::patch)
+                .post(api::task_jobs::patch)
+                .delete(api::task_jobs::remove),
+        )
+        .route("/api/task-jobs/{id}/run", post(api::task_jobs::run_now))
+        .route("/api/task-jobs/{id}/stop", post(api::task_jobs::stop_now))
+        .route("/api/task-jobs/{id}/duplicate", post(api::task_jobs::duplicate))
+        .route("/api/task-jobs/{id}/action", post(api::task_jobs::trigger_action))
+        .route(
+            "/api/task-jobs/{id}/runs",
+            get(api::task_jobs::list_runs).delete(api::task_jobs::clear_runs),
+        )
+        .route("/api/plugins/helpers", get(api::plugin_helpers::list).patch(api::plugin_helpers::configure))
+        .route("/api/plugins/desktop-launch/pending", get(api::plugin_desktop_launch::pending))
+        .route("/api/plugins/desktop-launch/recovery-prepare", post(api::plugin_desktop_launch::recovery_prepare))
+        .route("/api/plugins/desktop-launch/prepare", post(api::plugin_desktop_launch::prepare))
+        .route("/api/plugins/desktop-launch/confirm", post(api::plugin_desktop_launch::confirm))
+        .route("/api/plugins/desktop-launch/status", get(api::plugin_desktop_launch::status))
+        .route("/api/plugins/desktop-launch/cancel", post(api::plugin_desktop_launch::cancel))
+        .route("/api/plugins/desktop-launch/retry-start", post(api::plugin_desktop_launch::retry_start))
+        .route("/api/plugins/desktop-launch/restore", post(api::plugin_desktop_launch::restore))
+        .route("/api/plugins/desktop-launch/settings", post(api::plugin_desktop_launch::settings).patch(api::plugin_desktop_launch::configure))
+        .route("/api/plugins/desktop-import/chatglm/prepare", post(api::plugin_desktop_import::prepare))
+        .route("/api/plugins/desktop-import/chatglm/confirm", post(api::plugin_desktop_import::confirm))
+        .route("/api/plugins/desktop-import/chatglm/cancel", post(api::plugin_desktop_import::cancel))
+        .route("/api/plugins/desktop-import/chatglm/status", get(api::plugin_desktop_import::status))
+        .route("/api/plugins/permissions", get(api::plugin_permissions::list).patch(api::plugin_permissions::configure))
         .route("/api/plugins/settings", get(api::plugins::settings).patch(api::plugins::save_settings))
+        .route("/api/plugins/capacity", get(api::runtime_capacity::get).patch(api::runtime_capacity::save))
+        .route("/api/plugins/provider-settings", get(api::plugin_provider_settings::list).patch(api::plugin_provider_settings::configure))
+        .route("/api/plugins/provider-settings/upstream-sync", post(api::plugin_provider_settings::sync_upstream))
         .route("/api/plugins/progress", get(api::plugins::progress))
         .route("/api/plugins/scripts/install", post(api::plugins::install_script))
         .route("/api/plugins/scripts/change", post(api::plugins::change_script))
+        .route("/api/plugins/scripts/settings", post(api::plugins::script_settings))
+        .route("/api/plugins/scripts/prompts", post(api::plugins::script_prompts))
+        .route("/api/plugins/scripts/check", get(api::plugins::check_script_updates))
+        .route("/api/plugins/scripts/catalog/refresh", post(api::plugins::refresh_script_catalog))
         .route(
             "/api/plugins/install",
             post(api::plugins::install).route_layer(axum::extract::DefaultBodyLimit::max(
@@ -720,6 +774,7 @@ pub fn panel_router(state: ServerState) -> Router {
             )),
         )
         .route("/api/plugins/uninstall", post(api::plugins::uninstall))
+        .route("/api/plugins/reload", post(api::plugins::reload))
         .route("/api/plugins/enable", post(api::plugins::set_enabled))
         .route("/api/plugins/provider", post(api::plugins::set_provider))
         // 应用内更新：查插件仓库的最新版 / 一键升级。同样挂 protected ——
@@ -742,6 +797,12 @@ pub fn panel_router(state: ServerState) -> Router {
             "/api/masking",
             get(api::masking::get_masking).put(api::masking::put_masking),
         )
+        // 隐私脱敏配置与实时预览：敏感配置同样挂 protected。
+        .route(
+            "/api/privacy",
+            get(api::privacy::get_privacy).put(api::privacy::put_privacy),
+        )
+        .route("/api/privacy/test", post(api::privacy::test_privacy))
         // ── 开发者角色兼容开关 ──
         // 与 /api/debug 同形的单开关端点（GET 读 / PUT 写），挂 protected：
         // 它决定出站请求里 developer 角色消息要不要归一成 system（改的是发给
@@ -825,6 +886,7 @@ pub fn panel_router(state: ServerState) -> Router {
         // 字节）：开关 + 长边 / 质量 / 阈值三项一起挂在同一条端点上。挂 protected
         // 的理由与 /api/sanitize 相同 —— 它改写的是发给上游的请求体（本功能只作用
         // 在对话链路，生图 / 图片编辑走独立分支、不经过压缩）。
+        .route("/api/web-tool-emulation", get(api::web_tools::get_settings).put(api::web_tools::put_settings))
         .route("/api/vision-compatibility", get(api::vision_compat::get_settings).put(api::vision_compat::put_settings))
         .route("/api/client-identification", get(api::client_identification::get_settings).put(api::client_identification::put_settings))
         .route("/api/client-identification/preview", post(api::client_identification::preview_settings))
@@ -833,12 +895,41 @@ pub fn panel_router(state: ServerState) -> Router {
             get(api::image_compress::get_image_compress)
                 .put(api::image_compress::put_image_compress),
         )
+        .route(
+            "/api/branding",
+            get(api::branding::get).put(api::branding::put)
+                .layer(axum::extract::DefaultBodyLimit::max(3 * 1024 * 1024)),
+        )
         // ── 机器人校验开关 ──
         // 与 /api/debug 同形的单开关端点（GET 读 / PUT 写），挂 protected：
         // 它决定登录 / 注册是否要求 ALTCHA proof-of-work，敏感度同级。
         .route(
             "/api/captcha",
             get(api::captcha::get_captcha).put(api::captcha::put_captcha),
+        )
+        .route(
+            "/api/notifications",
+            get(api::notifications::get_notifications).put(api::notifications::put_notifications),
+        )
+        .route(
+            "/api/notifications/test",
+            post(api::notifications::test_notification),
+        )
+        .route(
+            "/api/panel/oauth/settings",
+            get(api::panel_oauth::get_oauth_settings).put(api::panel_oauth::put_oauth_settings),
+        )
+        .route(
+            "/api/panel/oauth/bind-url",
+            post(api::panel_oauth::post_oauth_bind_url),
+        )
+        .route(
+            "/api/model-pricing",
+            get(api::model_pricing::get_model_pricing).put(api::model_pricing::put_model_pricing),
+        )
+        .route(
+            "/api/model-pricing/fx/refresh",
+            post(api::model_pricing::post_refresh_fx),
         )
         // ── 活动套餐通道的人机验证令牌池 ──
         // 与上面那条**不是一回事**：上面是网关自己的登录门槛（ALTCHA），这条是
@@ -862,10 +953,7 @@ pub fn panel_router(state: ServerState) -> Router {
             get(api::zcode_captcha_pool::get_captcha_pool)
                 .put(api::zcode_captcha_pool::put_captcha_pool),
         )
-        // ── ZCode 客户端版本号（设置页可改）──
-        // 上游按这个版本号决定活动套餐下不下发，而**落后时的症状是静默
-        // 空列表**（不是报错）—— 所以给用户一格自己能改的值，见
-        // `api::zcode_version` 的模块头。挂 protected：它改变出站请求形态。
+        // 兼容旧设置页；所有校验与保存均转入通用插件设置通道。
         .route(
             "/api/zcode/version",
             get(api::zcode_version::get_version).put(api::zcode_version::put_version),
@@ -878,6 +966,8 @@ pub fn panel_router(state: ServerState) -> Router {
             "/api/prompt",
             get(api::prompt::get_prompt).put(api::prompt::put_prompt),
         )
+        .route("/api/prompt/rules", get(api::prompt_rules::get_settings).put(api::prompt_rules::put_settings))
+        .route("/api/prompt/rules/preview", post(api::prompt_rules::preview_settings))
         // ── 定时签到（对照 server.mjs 726-746 行）──
         // 三条都在 Node 的最外层大 try 里，失败走 OpenAI 风格 body（含 run 的
         // 「签到正在执行中，请稍候」）—— 形状由 api::auto_checkin 自己保证。
@@ -961,6 +1051,7 @@ pub fn panel_router(state: ServerState) -> Router {
         // 变成 405，与 Node 分叉）。
         // 注意：`/api/update`（没有尾斜杠）在 Node 里不命中前缀判定 → 全局 404，
         // 这里同样只注册 `{*rest}`（它要求至少一个非空段），行为一致。
+        .route("/api/advertisements", get(api::advertisements::get))
         .route("/api/update/{*rest}", any(api::update::entry))
         // ── 切片 7 收尾时要知道的事 ─────────────────────────────
         // 管理 API 到此**全部就位**（切片 1-6 覆盖了 health/session/config/logs/
@@ -975,25 +1066,33 @@ pub fn panel_router(state: ServerState) -> Router {
         //      要与 update 的 pickInstaller 规则相符：带 setup 的 .exe 优先）。
         .layer(middleware::from_fn(require_api_key));
 
-    // 静态托管只在 headless 打开（set_ui_dir）：桌面形态的界面由 Tauri 壳出，
-    // 网关的未知路径保持纯 404。ui_dir 是启动即定值，克隆进闭包。
+    // 静态托管：headless 走磁盘 `ui_dir`，桌面形态发布版走随壳内嵌的 `ui_assets`
+    // （避免安装包里额外带第二份 `ui/`）。两者都未设置时网关未知路径保持纯 404。
     let ui_dir = state.ui_dir().cloned();
+    let ui_assets = state.ui_assets().cloned();
     Router::new()
         .merge(public)
         .merge(protected)
         .fallback(move |request: Request| {
             let ui_dir = ui_dir.clone();
+            let ui_assets = ui_assets.clone();
             async move {
-                let Some(dir) = ui_dir else {
+                if ui_dir.is_none() && ui_assets.is_none() {
                     return not_found(request).await;
-                };
+                }
                 // 未登录打开面板首页 → 先去登录页（见 `panel_boot_redirect`）。
                 // 必须排在出 index.html 之前：主界面一加载就会由 app.js 与各页面岛
                 // 并发打出十几条 `/api/*`，未登录时它们全部 401，等于空跑一轮。
                 if let Some(response) = panel_boot_redirect(&request) {
                     return response;
                 }
-                super::static_files::serve(request, dir).await
+                if let Some(dir) = ui_dir {
+                    super::static_files::serve(request, dir).await
+                } else if let Some(assets) = ui_assets {
+                    super::static_files::serve_embedded(request, assets).await
+                } else {
+                    not_found(request).await
+                }
             }
         })
         // 方法不匹配的兜底：Node 版没有 405 概念，一律落到 404 分支，
@@ -1074,6 +1173,7 @@ pub fn gateway_router(state: ServerState) -> Router {
         .route("/mcp/image-generation", post(api::tool_runtime::mcp_image_generation)
             .get(api::tool_runtime::mcp_unsupported).delete(api::tool_runtime::mcp_unsupported))
         .route("/mcp/image-generation/files/{id}", get(api::tool_images::download))
+        .layer(middleware::from_fn(api::capacity_admission::admit))
         .layer(middleware::from_fn(require_api_key))
         .with_state(state);
     health.merge(open.merge(guarded))
@@ -1252,13 +1352,23 @@ fn attach_cors(headers: &mut axum::http::HeaderMap) {
 async fn require_api_key(mut request: Request, next: Next) -> Response {
     let path = request.uri().path().to_string();
     if path.starts_with("/v1/") {
-        // beta.6：模型调用必须携带一把启用、可解密且非空的 Key。
-        let access = match api::model_access::authenticate(request.headers(), "") {
+        let access = if path == "/v1/messages/count_tokens" {
+            api::model_access::authenticate(request.headers(), "")
+        } else {
+            api::model_access::authenticate_call(request.headers(), "")
+        };
+        let access = match access {
             Ok(access) => access,
             Err(error) => return error.payload_response(),
         };
         // 本仓的 Key 配额仍然只作用于模型流量（/v1/*），管理接口不消耗额度。
-        if let Some(entry) = access.entry.as_ref() {
+        // Key 记录按 scope.key_id() 回查（上游已把整条记录从 ModelAccess 里移出）。
+        let key_entry = access.scope.as_ref().and_then(|scope| {
+            crate::server::core::api_keys::entries_from(config::current().raw())
+                .into_iter()
+                .find(|entry| entry.id == scope.key_id())
+        });
+        if let Some(entry) = key_entry.as_ref() {
             if let Some(rule) = crate::server::core::key_quota::exceeded_rule(entry, logging::now_ms()) {
                 logging::log(
                     "[Security]",
@@ -1268,6 +1378,8 @@ async fn require_api_key(mut request: Request, next: Next) -> Response {
             }
         }
         request.extensions_mut().insert(access.source.api_key);
+        if let Some(source) = access.key_source { request.extensions_mut().insert(source); }
+        if let Some(lease) = access.usage_lease { request.extensions_mut().insert(lease); }
         if let Some(scope) = access.scope {
             crate::server::core::key_scope::attach(&mut request, scope);
         }
@@ -1275,12 +1387,9 @@ async fn require_api_key(mut request: Request, next: Next) -> Response {
     }
     let model_access = api::model_access::authenticate(request.headers(), "").ok();
     let panel_session = crate::server::access::session_valid(request.headers());
-    if path.starts_with("/api/assistant/coding/") && !panel_session {
-        return errors::panel_login_required_response(request.headers());
-    }
     if !panel_session {
         if let Some(access) = &model_access {
-            let restricted = access.scope.as_ref().is_some_and(|scope| scope.restricts_models() || scope.restricts_providers());
+            let restricted = access.scope.as_ref().is_some_and(crate::server::core::key_scope::KeyScope::is_restricted);
             if restricted && !api::model_access::is_model_endpoint(&path) {
                 return errors::GatewayError::with_status(403, "受限 API Key 不能访问管理接口，请使用管理员会话登录")
                     .with_code("management_access_denied").payload_response();
@@ -1343,6 +1452,7 @@ async fn require_api_key(mut request: Request, next: Next) -> Response {
 
     if let Some(access) = model_access {
         request.extensions_mut().insert(access.source.api_key);
+        if let Some(source) = access.key_source { request.extensions_mut().insert(source); }
         if let Some(scope) = access.scope {
             crate::server::core::key_scope::attach(&mut request, scope);
         }
@@ -1564,8 +1674,15 @@ mod cors_tests {
     ///
     /// 两种状态写在同一个用例里：开关是进程级全局状态，拆成两个 `#[tokio::test]`
     /// 会被并行执行互相干扰（一个置 true、另一个正在断言 false）。
-    #[tokio::test]
-    async fn gateway_cors_follows_switch() {
+    #[test]
+    fn gateway_cors_follows_switch() {
+        crate::test_support::isolated(concat!(module_path!(), "::gateway_cors_follows_switch"), || {
+            crate::test_support::runtime().block_on(gateway_cors_cases());
+        });
+    }
+
+    async fn gateway_cors_cases() {
+        crate::server::config::init(None);
         // ── 关闭（默认）：行为与修复前逐字一致 ──
         crate::server::config::set_cors_enabled(false);
         let router = probe_router();
