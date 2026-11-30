@@ -16,6 +16,7 @@ export type PluginsTaskData = {
   totalCount: number
   load: () => Promise<void>
   refresh: () => Promise<void>
+  clearError: () => void
   countMatching: (status: PluginStatusFilter, keyword: string) => number
 }
 
@@ -115,6 +116,10 @@ export function usePluginsTaskData(): PluginsTaskData {
     return visibleInstalled.length + visibleStore.length
   }, [payload])
 
+  const clearError = React.useCallback(() => {
+    setError('')
+  }, [])
+
   return {
     payload,
     loaded,
@@ -126,6 +131,7 @@ export function usePluginsTaskData(): PluginsTaskData {
     totalCount,
     load,
     refresh,
+    clearError,
     countMatching,
   }
 }
@@ -157,7 +163,7 @@ export function PluginScheduledFilterBar({
         options={[
           { value: 'all', label: t('全部'), count: totalCount },
           { value: 'installed', label: t('已安装'), count: installedCount },
-          { value: 'missing', label: t('官方商店'), count: storeUninstalledCount },
+          { value: 'missing', label: t('未安装'), count: storeUninstalledCount },
           { value: 'updatable', label: t('可更新'), count: updatableCount },
         ]}
       />

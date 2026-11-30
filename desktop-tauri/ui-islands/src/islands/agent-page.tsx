@@ -10,8 +10,6 @@ import { LocalDirectDockItem, LocalDirectPanel, useLocalDirect } from './agent-l
 import { PathDialog } from './agent-path-dialog'
 import { ApplyDialog } from './agent-preview'
 import { ProfileDialog } from './agent-profile-dialog'
-import { QuickConnectDialog } from './agent-quick-connect'
-import { quickBlockReason } from './agent-quick-model'
 import { AgentActions, AgentIcon } from './agent-actions'
 import { dshTargetLabel } from './agent-dsh'
 import type { AgentClient, AgentOperation, AgentProfile } from './agent-types'
@@ -42,6 +40,17 @@ export function AgentPage() {
   const [tab, setTab] = React.useState<string>('config')
   const [directSelected, setDirectSelected] = React.useState(false)
   const localDirect = useLocalDirect()
+  React.useEffect(() => {
+    currentOpenLocalDirect = () => {
+      setDirectSelected(true)
+      void localDirect.refresh()
+    }
+    currentRefreshLocalDirect = localDirect.refresh
+    return () => {
+      currentOpenLocalDirect = null
+      currentRefreshLocalDirect = null
+    }
+  }, [localDirect.refresh])
   const client = selectedClient()
   const list = visibleClients(store)
   const stats = counts(store)
@@ -146,7 +155,6 @@ function ClientRow({client,active,onPick}:{client:AgentClient;active:boolean;onP
 function ClientDetail({client, tab, onTabChange}:{client:AgentClient; tab:string; onTabChange:(next:string)=>void}) {
   const store = React.useSyncExternalStore(subscribeAgentStore,getAgentStore,getAgentStore)
   const [pathOpen,setPathOpen] = React.useState(false)
-  const [quickOpen,setQuickOpen] = React.useState(false)
   const [restore,setRestore] = React.useState<AgentOperation|null>(null)
   const [creating, setCreating] = React.useState<AgentProfile | null>(null)
   const [detailsOpen, setDetailsOpen] = React.useState(false)
@@ -154,8 +162,6 @@ function ClientDetail({client, tab, onTabChange}:{client:AgentClient; tab:string
   const busy = Boolean(store.busy)
   const desktop = isDesktopEnvironment()
   const addReason = client.readError || client.storeError || (!client.writable ? client.supportNote : '')
-  const canQuickConnect = client.writable && !quickBlockReason(client)
-  const showHeaderQuick = canQuickConnect && !client.viaGateway && client.configurations.length > 0
   const add = () => {
     onTabChange('config')
     setCreating({ ...blankProfile(client, store.gateway), name: client.supportsGateway ? 'Agent2API' : '', gatewayKeyId: store.gatewayKeys[0]?.id || '' })
@@ -166,10 +172,8 @@ function ClientDetail({client, tab, onTabChange}:{client:AgentClient; tab:string
         {!client.writable && <span>{detectionLabel(client)}</span>}
         {client.id === 'dsh' && dshTarget && <span>{dshTargetLabel(dshTarget.profile, dshTarget.label)}</span>}</div></div>
       <div className='agent-dhead-actions'>
-        {showHeaderQuick && <Button size='sm' disabled={busy} onClick={() => setQuickOpen(true)}><AgentIcon name='bolt' />{t('一键接入')}</Button>}
-        <Button size='sm' variant={showHeaderQuick || (canQuickConnect && !client.configurations.length) ? 'outline' : 'default'} disabled={busy || Boolean(addReason)} title={addReason || undefined} onClick={add}><AgentIcon name='plus' />{t('新增配置')}</Button>
+        <Button size='sm' variant='default' disabled={busy || Boolean(addReason)} title={addReason || undefined} onClick={add}><AgentIcon name='plus' />{t('新增配置')}</Button>
         <AgentActions label={t('客户端选项')} disabled={busy} actions={[
-          ...(canQuickConnect ? [{ label: t('一键接入本网关'), onClick: () => setQuickOpen(true) }] : []),
           { label: t('重新检测'), onClick: () => void loadPanel({ force: true }) },
           { label: client.id === 'dsh' ? t('选择配置目标') : t('指定配置路径'), onClick: () => setPathOpen(true) },
           ...(client.applied.canUndo ? [{ label: t('撤销上次应用'), onClick: () => setRestore('restore') }] : []),
@@ -185,7 +189,7 @@ function ClientDetail({client, tab, onTabChange}:{client:AgentClient; tab:string
     </> : <>
       {!client.detected && <p className='agent-detection-hint'>{t('未找到客户端程序或配置文件')}{client.writable ? ` · ${t('可先新增配置，安装后再使用')}` : ''}</p>}
       {!client.writable && !client.readError && <Alert variant='warning' className='mt-4'>{client.supportNote}</Alert>}
-      <ProfileEditor client={client} onAdd={add} onQuickConnect={() => setQuickOpen(true)} onOpenPath={() => setPathOpen(true)} />
+      <ProfileEditor client={client} onAdd={add} onOpenPath={() => setPathOpen(true)} />
       {client.applied.error && <Alert variant='warning' className='mt-4'>{client.applied.error}</Alert>}
       {client.applied.pendingRecovery && <Alert variant='warning' className='mt-4 flex flex-wrap items-center justify-between gap-3'><span>{t('上次应用未完整结束，请先查看恢复预览。')}</span>
         <Button variant='outline' size='sm' disabled={busy} onClick={() => setRestore('restore')}>{t('撤销上次应用')}</Button></Alert>}
@@ -202,7 +206,6 @@ function ClientDetail({client, tab, onTabChange}:{client:AgentClient; tab:string
       </Collapsible>
     </>}
     {pathOpen&&<PathDialog client={client} onClose={()=>setPathOpen(false)}/>}
-    {quickOpen&&<QuickConnectDialog client={client} onClose={()=>setQuickOpen(false)}/>}
     {creating&&<ProfileDialog client={client} profile={creating} creating onClose={()=>setCreating(null)}/>}
     {restore&&<ApplyDialog client={client} operation={restore} onClose={()=>setRestore(null)}/>}
   </>
@@ -212,6 +215,8 @@ export default AgentPage
 
 const PAGE_SELECTOR = '.page[data-page="agent"]'
 let mounted = false
+let currentOpenLocalDirect: (() => void) | null = null
+let currentRefreshLocalDirect: (() => Promise<void>) | null = null
 function mount(): void {
   if (mounted) return
   const section = document.querySelector<HTMLElement>(PAGE_SELECTOR)
@@ -220,5 +225,17 @@ function mount(): void {
   void import('react-dom/client').then(({createRoot})=>createRoot(section).render(<AgentPage/>))
 }
 mountOnPage('agent', PAGE_SELECTOR, mount)
-declare global { interface Window { wbAgentPanel?:{load:(optionsOrSilent?: boolean | LoadOptions)=>Promise<void>} } }
-window.wbAgentPanel = {load:loadPanel}
+declare global {
+  interface Window {
+    wbAgentPanel?: {
+      load: (optionsOrSilent?: boolean | LoadOptions) => Promise<void>
+      openLocalDirect?: () => void
+      refreshLocalDirect?: () => Promise<void>
+    }
+  }
+}
+window.wbAgentPanel = {
+  load: loadPanel,
+  openLocalDirect: () => { currentOpenLocalDirect?.() },
+  refreshLocalDirect: async () => { await currentRefreshLocalDirect?.() },
+}

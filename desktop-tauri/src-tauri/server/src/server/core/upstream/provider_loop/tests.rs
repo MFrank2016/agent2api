@@ -12,6 +12,7 @@ async fn mock_upstream(
     Arc<AtomicUsize>,
     tokio::task::JoinHandle<()>,
 ) {
+    crate::test_support::ensure_config();
     let hits = Arc::new(AtomicUsize::new(0));
     let count = hits.clone();
     let app = axum::Router::new().route(
@@ -76,6 +77,7 @@ async fn mock_upstream(
 ///
 /// 不发任何网络请求：记账与读回都只碰存储层，与转发选路用的是同一份读写口径。
 fn temp_service() -> (tempfile::TempDir, UpstreamService, String) {
+    crate::test_support::ensure_config();
     use crate::server::core::account_store::AccountStore;
     use crate::server::core::auth::AuthService;
     use crate::server::db::Db;
@@ -940,6 +942,7 @@ async fn a_real_413_response_is_sent_once_and_handed_back() {
         &mut budget,
         Some(&capture),
         &telemetry,
+        false,
         None,
         None,
     )
@@ -1512,11 +1515,16 @@ async fn stateful_provider_refuses_to_send_when_masking_is_enabled() {
             source: crate::server::core::prompt::PromptSource::None,
         },
         &providers,
+        &[],
+        false,
     );
     let ctx = ProviderContext {
         body: &body,
         native: None,
         error_policy: std::sync::Arc::new(crate::server::config::error_policy::ErrorPolicySnapshot::default()),
+        parallel_policy: Arc::new(crate::server::config::parallel_policy::ParallelPolicySnapshot::default()),
+        privacy: Arc::new(crate::server::core::privacy::CompiledPrivacySettings::default()),
+        privacy_vault: crate::server::core::privacy::RequestVault::global(),
         title_routed: false,
         routing: crate::server::core::upstream::route_context::RequestRouting::capture("m", &service.store),
         compact_routed: false,

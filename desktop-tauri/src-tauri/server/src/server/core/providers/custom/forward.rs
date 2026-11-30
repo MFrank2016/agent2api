@@ -927,7 +927,7 @@ mod tests {
         if config::with_raw(|_| ()).is_some() {
             return;
         }
-        let _ = config::update_raw_field("providerOptions", Value::Object(serde_json::Map::new()));
+        crate::test_support::ensure_config();
     }
 
     /// 回归锁定：自定义家的策略**真的读** per-provider 的 `stripLeadingThink`。

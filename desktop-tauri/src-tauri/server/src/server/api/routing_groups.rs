@@ -82,7 +82,7 @@ fn preview_json(state: &ServerState, payload: Preview) -> Value {
     let mut member_blocked = Vec::new();
     let group = payload.group.or_else(|| profiles.group_for_model(&payload.model).cloned());
     let mut candidates = if let Some(group) = &group {
-        settings = group.settings(base);
+        settings = group.settings(profiles.settings_for("", base));
         let projection = routing_groups::project(group, &accounts, &payload.needs, None);
         member_blocked = projection.blocked;
         projection.accounts
@@ -96,6 +96,7 @@ fn preview_json(state: &ServerState, payload: Preview) -> Value {
         }
         settings = snapshot.settings_for(&payload.model, base);
         let profile = if let Some(mut profile) = global_draft {
+            profile.account_order_mode.clear();
             let sorting = crate::server::core::account_order::sorting(&accounts, crate::server::logging::now_ms());
             for (provider, rules) in &sorting.rules {
                 let automatic = rules.iter().any(|rule| sorting.rule_enabled(provider, rule));
@@ -125,8 +126,11 @@ fn preview_json(state: &ServerState, payload: Preview) -> Value {
     let queue = state.upstream().route_queue_facts(now);
     let facts = crate::server::core::limiter::sources::facts();
     let counters = crate::server::core::limiter::counter::facts();
+    let mut free_cache = crate::server::core::limiter::evaluate::FreeModelCache::default();
     let limiter: std::collections::HashSet<String> = candidates.iter()
-        .filter(|account| crate::server::core::limiter::evaluate::blocked(account, &keys.for_account(account), &facts, &counters, now))
+        .filter(|account| crate::server::core::limiter::evaluate::blocked_cached(
+            account, &keys.for_account(account), &facts, &counters, now, &mut free_cache,
+        ))
         .map(routing_groups::attempt_key).collect();
     let strategies = config::routing_strategy_settings();
     let routing_state = state.upstream().routing();
@@ -166,6 +170,6 @@ fn preview_json(state: &ServerState, payload: Preview) -> Value {
     let mut blocked: Vec<_> = plan.blocked.iter().map(row).collect(); blocked.extend(member_blocked);
     json!({ "model": payload.model, "customized": group.is_some() || profiles.model_profile(&payload.model).is_some(),
         "group": group, "preview": true, "settings": super::routing_api::routing_json(settings),
-        "queue": { "strategy": settings.strategy.as_str(), "sticky": settings.sticky.as_str(),
+        "queue": { "strategy": settings.strategy.as_str(), "sticky": settings.sticky.as_str(), "priority": settings.priority.as_str(),
             "pickedId": plan.ordered.first().map(|entry| &entry.id), "ordered": plan.ordered.iter().map(row).collect::<Vec<_>>(), "blocked": blocked } })
 }

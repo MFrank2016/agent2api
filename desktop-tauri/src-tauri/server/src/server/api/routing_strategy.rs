@@ -463,6 +463,7 @@ mod tests {
     /// `UpstreamService::clear_route_sticky` 的一行调用，由 handler 覆盖）。
     #[test]
     fn sticky_mode_change_is_detectable_around_apply_object() {
+        crate::test_support::ensure_config();
         let _guard = crate::server::core::provider_options::CONFIG_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());

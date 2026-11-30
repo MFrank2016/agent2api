@@ -133,6 +133,7 @@ pub(crate) fn routing_json(settings: config::RoutingSettings) -> Value {
             config::routing_strategy_settings().default,
         ),
         config::KEY_ROUTING_STICKY: settings.sticky.as_str(),
+        config::KEY_ROUTING_PRIORITY: settings.priority.as_str(),
         config::KEY_ROUTING_FAILOVER_BACKOFF: settings.failover_backoff,
         config::KEY_ROUTING_SINK: settings.sink,
         config::KEY_ROUTING_BREAKER_ENABLED: settings.breaker_enabled,
@@ -204,17 +205,12 @@ pub(crate) fn queue_for_accounts(state: &ServerState, model: Option<String>, acc
     // 原因写明是限制器而不是限流 —— 两回事）
     let facts = crate::server::core::limiter::sources::facts();
     let limiter_counts = crate::server::core::limiter::counter::facts();
+    let mut free_cache = crate::server::core::limiter::evaluate::FreeModelCache::default();
     let limiter_blocked: HashSet<String> = scoped
         .iter()
-        .filter(|account| {
-            crate::server::core::limiter::evaluate::blocked(
-                account,
-                &keys.for_account(account),
-                &facts,
-                &limiter_counts,
-                now,
-            )
-        })
+        .filter(|account| crate::server::core::limiter::evaluate::blocked_cached(
+            account, &keys.for_account(account), &facts, &limiter_counts, now, &mut free_cache,
+        ))
         .filter_map(|account| routing::account_id(account).map(str::to_string))
         .collect();
     let settings = config::routing_settings_for_model(model.as_deref().unwrap_or(""));
@@ -265,6 +261,7 @@ pub(crate) fn queue_for_accounts(state: &ServerState, model: Option<String>, acc
     json!({
         "strategy": strategies.default.as_str(),
         "sticky": settings.sticky.as_str(),
+        "priority": settings.priority.as_str(),
         "model": model.clone().map(Value::String).unwrap_or(Value::Null),
         "modelKnown": model.as_ref().map(|_| !providers.is_empty()),
         "lastRequestModel": snapshot.last_request_model(),

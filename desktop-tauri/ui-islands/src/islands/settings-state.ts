@@ -1097,17 +1097,18 @@ export async function importAccounts(): Promise<void> {
     if (failed) {
       // 失败明细只列前 3 条，与账号页批量操作的展示密度保持一致；
       // 跳过项带 skipped 标记，不混入失败明细；定义警告注明归属
-      const failureItems = errors.filter(item => !item?.skipped)
-      const detail = failureItems.slice(0, 3)
-        .map(item => {
+      const failureItems = errors.filter((item) => !item?.skipped);
+      const detail = failureItems
+        .slice(0, 3)
+        .map((item) => {
           const label = item?.customProvider
             ? t("自定义提供商 {id}", { id: item?.id || t("(无 id)") })
             : (item?.id ?? t("未知账号"));
           const message = item?.message ?? t("未知原因");
           return t("{label}（{message}）", { label, message });
         })
-        .join(t('；'))
-      publish({ ioFailure: { failed, detail, more: failureItems.length > 3 } })
+        .join(t("；"));
+      publish({ ioFailure: { failed, detail, more: failureItems.length > 3 } });
     }
 
     // 账号被改动（新增/更新）后让主界面立刻反映：账号列表、导航计数等；
@@ -2476,50 +2477,54 @@ export async function saveProviderOption(
 /* ─── 隐私脱敏 ── */
 
 export function renderPrivacy(data?: unknown): void {
-  if (data === undefined) return
-  publish({ privacy: privacyStateFrom(data, snapshot.privacy) })
+  if (data === undefined) return;
+  publish({ privacy: privacyStateFrom(data, snapshot.privacy) });
 }
 
 async function loadPrivacy(): Promise<void> {
   try {
-    renderPrivacy(await shared().workbuddyDesktop?.getPrivacy?.())
+    renderPrivacy(await shared().workbuddyDesktop?.getPrivacy?.());
   } catch (error) {
-    console.warn('读取隐私脱敏设置失败:', errorMessage(error))
-    renderPrivacy(null)
+    console.warn("读取隐私脱敏设置失败:", errorMessage(error));
+    renderPrivacy(null);
   }
 }
 
 export async function refreshPrivacy(): Promise<void> {
-  await loadPrivacy()
-  toast(t('隐私脱敏设置已刷新'))
+  await loadPrivacy();
+  toast(t("隐私脱敏设置已刷新"));
 }
 
 export async function savePrivacyConfig(
   patch: PrivacyPatch,
   message?: string,
 ): Promise<{ ok: boolean; error?: string }> {
-  if (busyScope) { repaint(); return { ok: false } }
-  beginBusy('privacy')
+  if (busyScope) {
+    repaint();
+    return { ok: false };
+  }
+  beginBusy("privacy");
   try {
-    const api = shared().workbuddyDesktop
-    if (!api?.savePrivacy) throw new Error(t('主进程桥不可用'))
-    const data = await api.savePrivacy(patch as Record<string, unknown>)
-    const state = privacyStateFrom(data, snapshot.privacy)
-    if (state.status !== 'ready') throw new Error(t('未能读取保存后的隐私脱敏设置'))
-    publish({ privacy: state })
+    const api = shared().workbuddyDesktop;
+    if (!api?.savePrivacy) throw new Error(t("主进程桥不可用"));
+    const data = await api.savePrivacy(patch as Record<string, unknown>);
+    const state = privacyStateFrom(data, snapshot.privacy);
+    if (state.status !== "ready")
+      throw new Error(t("未能读取保存后的隐私脱敏设置"));
+    publish({ privacy: state });
     toast(
       state.saved
-        ? message ?? t('✅ 隐私脱敏设置已保存')
-        : t('隐私脱敏设置仅本次运行生效，写入数据库失败，请检查配置目录'),
-      state.saved ? 'ok' : 'err',
-    )
-    return { ok: true }
+        ? (message ?? t("✅ 隐私脱敏设置已保存"))
+        : t("隐私脱敏设置仅本次运行生效，写入数据库失败，请检查配置目录"),
+      state.saved ? "ok" : "err",
+    );
+    return { ok: true };
   } catch (error) {
-    const detail = errorMessage(error)
-    toast(t('保存失败：{message}', { message: detail }), 'err')
-    return { ok: false, error: detail }
+    const detail = errorMessage(error);
+    toast(t("保存失败：{message}", { message: detail }), "err");
+    return { ok: false, error: detail };
   } finally {
-    endBusy()
+    endBusy();
   }
 }
 
@@ -2527,16 +2532,16 @@ export async function testPrivacyPreview(
   text: string,
   draftConfig: PrivacyPatch,
 ): Promise<PrivacyPreviewResult> {
-  const api = shared().workbuddyDesktop
-  if (!api?.testPrivacy) throw new Error(t('主进程桥不可用'))
+  const api = shared().workbuddyDesktop;
+  if (!api?.testPrivacy) throw new Error(t("主进程桥不可用"));
   const res = await api.testPrivacy({
     text,
     config: draftConfig as Record<string, unknown>,
-  })
-  if (!res || typeof res !== 'object') {
-    throw new Error(t('模拟测试返回无效结果'))
+  });
+  if (!res || typeof res !== "object") {
+    throw new Error(t("模拟测试返回无效结果"));
   }
-  return res as PrivacyPreviewResult
+  return res as PrivacyPreviewResult;
 }
 
 /* ─── 开发者角色兼容（developer 角色消息归一为 system）── */
@@ -2988,6 +2993,11 @@ export async function refreshModelsDev(): Promise<void> {
           count: Number(result?.count) || 0,
         }),
       );
+      void (
+        window as unknown as {
+          wbProviders?: { refreshCustom?: () => Promise<unknown> };
+        }
+      ).wbProviders?.refreshCustom?.();
     } else if (status === "failed") {
       toast(
         t("刷新失败：{message}", { message: String(result?.message || "") }),

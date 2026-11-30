@@ -66,6 +66,13 @@ fn try_update_raw_fields_inner<T, E>(
         next.retry = super::parse::retry_from(&next.raw);
         next.routing = super::parse::routing_from(&next.raw);
     }
+    if next.raw.get(super::parallel_policy::KEY_PARALLEL_POLICY)
+        != previous
+            .raw
+            .get(super::parallel_policy::KEY_PARALLEL_POLICY)
+    {
+        next.parallel_policy = super::parallel_policy::from_raw(&next.raw);
+    }
     if next.raw.get(super::KEY_ROUTING_PROFILES) != previous.raw.get(super::KEY_ROUTING_PROFILES) {
         next.routing_profiles = super::routing_profiles::from_raw(&next.raw);
     }
@@ -95,12 +102,22 @@ fn try_update_raw_fields_inner<T, E>(
     {
         next.vision_compat = super::vision_compat::from_raw(&next.raw);
     }
-    if next.raw.get(super::KEY_PRIVACY_REDACTION) != previous.raw.get(super::KEY_PRIVACY_REDACTION) {
+    if next.raw.get(super::KEY_PRIVACY_REDACTION) != previous.raw.get(super::KEY_PRIVACY_REDACTION)
+    {
         next.privacy = super::privacy_config::from_raw(&next.raw);
     }
-    if [super::prompt_rules::KEY_PROMPT_RULES, super::KEY_PROMPT_MODE, super::KEY_PROMPT_FILE,
-        super::KEY_PROMPT_TEXT, super::KEY_PROMPT_PROVIDERS, super::KEY_PROMPT_GATEWAY,
-        super::KEY_PROMPT_GATEWAY_TEXT].iter().any(|key| next.raw.get(*key) != previous.raw.get(*key)) {
+    if [
+        super::prompt_rules::KEY_PROMPT_RULES,
+        super::KEY_PROMPT_MODE,
+        super::KEY_PROMPT_FILE,
+        super::KEY_PROMPT_TEXT,
+        super::KEY_PROMPT_PROVIDERS,
+        super::KEY_PROMPT_GATEWAY,
+        super::KEY_PROMPT_GATEWAY_TEXT,
+    ]
+    .iter()
+    .any(|key| next.raw.get(*key) != previous.raw.get(*key))
+    {
         next.prompt = super::prompt_from(&next.raw);
     }
     if !save_raw(&next.raw) {

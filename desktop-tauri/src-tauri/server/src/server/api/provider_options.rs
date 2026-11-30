@@ -130,7 +130,7 @@ mod tests {
         if config::with_raw(|_| ()).is_some() {
             return;
         }
-        let _ = config::update_raw_field("providerOptions", Value::Object(Map::new()));
+        crate::test_support::ensure_config();
     }
 
     /// 用例结束后把 `providerOptions` 恢复原样（Drop 保证 panic 时也执行）。

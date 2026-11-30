@@ -228,7 +228,8 @@ pub fn panel_router(state: ServerState) -> Router {
         // 不挂 protected 的理由与上面那条逐字相同。
         .route("/plugins/runtime/{*rest}", get(api::plugin_theme::serve))
         // 仅按内容摘要提供已缓存图片；公开读取不触发下载，也不接受磁盘路径。
-        .route("/plugins/script-icons/{file}", get(api::plugin_icons::serve));
+        .route("/plugins/script-icons/{file}", get(api::plugin_icons::serve))
+        .route("/plugins/collector-icons/{pack_id}", get(api::local_collectors::serve_icon));
 
     // 需鉴权：Node 版对这些路径都调用了 checkApiKey
     let protected = Router::new()
@@ -264,6 +265,9 @@ pub fn panel_router(state: ServerState) -> Router {
         // 未知 /api/stats/* 子路径返回管理信封 404（照 logs_api::not_found 的做法，
         // 而不是全局兜底的 OpenAI 形状）—— 同一前缀下的 404 形状保持一致。
         .route("/api/stats/summary", get(api::stats_api::stats_summary))
+        // 积分报表（按账号 × 天的实测积分消耗，来自余额快照）。与 summary 同组同鉴权，
+        // 同样必须排在 `/api/stats/{*rest}` 通配之前
+        .route("/api/stats/credits", get(api::stats_api::stats_credits))
         .route(
             "/api/stats/requests",
             get(api::stats_api::stats_requests).delete(api::stats_api::clear_stats_requests),
@@ -355,6 +359,7 @@ pub fn panel_router(state: ServerState) -> Router {
             get(api::routing_api::get_routing).put(api::routing_api::put_routing),
         )
         .route("/api/routing/errors", get(api::routing_errors::get).put(api::routing_errors::put))
+        .route("/api/routing/parallel", get(api::routing_parallel::get).put(api::routing_parallel::put))
         .route("/api/routing/queue", get(api::routing_api::get_routing_queue))
         .route("/api/routing/workspace", get(api::routing_workspace::get_workspace))
         .route("/api/routing/groups", get(api::routing_groups::get_groups).put(api::routing_groups::put_group))
@@ -723,6 +728,10 @@ pub fn panel_router(state: ServerState) -> Router {
         )
         .route("/api/task-plugins/{id}/export", get(api::task_plugins::export_single))
         .route("/api/task-plugins/{id}/permissions", post(api::task_plugins::patch))
+        .route("/api/local-collectors", get(api::local_collectors::list))
+        .route("/api/local-collectors/install-store", post(api::local_collectors::install_store))
+        .route("/api/local-collectors/enable", post(api::local_collectors::set_enabled))
+        .route("/api/local-collectors/uninstall", post(api::local_collectors::uninstall))
         .route("/api/task-jobs", get(api::task_jobs::list).post(api::task_jobs::create))
         .route("/api/task-jobs/validate-cron", post(api::task_jobs::validate_cron))
         .route("/api/task-jobs/cron-preview", post(api::task_jobs::cron_preview))
@@ -784,6 +793,16 @@ pub fn panel_router(state: ServerState) -> Router {
         // 「安装」同样能 spawn 任意二进制，敏感度与 /api/plugins/install 同级。
         .route("/api/plugins/release", get(api::plugins::release))
         .route("/api/plugins/install-from-release", post(api::plugins::install_from_release))
+        .route(
+            "/api/plugins/sources",
+            get(api::plugin_third_party::list_sources)
+                .post(api::plugin_third_party::add_source)
+                .patch(api::plugin_third_party::update_source)
+                .delete(api::plugin_third_party::delete_source),
+        )
+        .route("/api/plugins/sources/refresh", post(api::plugin_third_party::refresh_sources))
+        .route("/api/plugins/third-party/prepare", post(api::plugin_third_party::prepare_install))
+        .route("/api/plugins/third-party/confirm", post(api::plugin_third_party::confirm_install))
         // 出站词表与提供商范围修改请求正文，必须沿用管理面鉴权。
         .route(
             "/api/sanitize",
@@ -1152,7 +1171,12 @@ pub fn gateway_router(state: ServerState) -> Router {
     // 会让客户端按「网关不支持」处理，比一个粗略数字更糟。
     let guarded = Router::new()
         .route("/v1/chat/completions", post(api::chat::chat_completions))
-        .route("/v1/responses", post(api::protocol::responses_endpoint))
+        // GET 是 Responses 的 WebSocket 传输（Codex 会先试 wss），POST 仍是
+        // 普通 HTTP 流式入口；两者共用同一套协议与转发链路。
+        .route(
+            "/v1/responses",
+            get(api::responses_ws::responses_ws).post(api::protocol::responses_endpoint),
+        )
         .route("/v1/messages", post(api::protocol::messages_endpoint))
         .route("/v1/messages/count_tokens", post(api::chat::count_tokens))
         .route("/v1/images/generations", post(api::images::generations))
@@ -1352,7 +1376,12 @@ fn attach_cors(headers: &mut axum::http::HeaderMap) {
 async fn require_api_key(mut request: Request, next: Next) -> Response {
     let path = request.uri().path().to_string();
     if path.starts_with("/v1/") {
-        let access = if path == "/v1/messages/count_tokens" {
+        // `GET /v1/responses` 是 WebSocket 握手入口（或返回 426 的普通探针），
+        // 握手阶段只验 Key 有效性，不预占单次调用的用量租约；每轮真实
+        // `response.create` 对话由 `responses_ws` 逐轮执行 `authenticate_call`。
+        let is_responses_ws_handshake =
+            path == "/v1/responses" && *request.method() == Method::GET;
+        let access = if path == "/v1/messages/count_tokens" || is_responses_ws_handshake {
             api::model_access::authenticate(request.headers(), "")
         } else {
             api::model_access::authenticate_call(request.headers(), "")

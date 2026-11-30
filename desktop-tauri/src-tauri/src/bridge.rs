@@ -399,6 +399,8 @@ const BRIDGE_JS: &str = r#"
     // ── 账号路由（策略 / 粘性 / 退避 / 垫底 / 熔断 + 队列可见化）──
     getRoutingErrors: () => call('GET', '/api/routing/errors'),
     saveRoutingErrors: payload => call('PUT', '/api/routing/errors', payload),
+    getRoutingParallel: () => call('GET', '/api/routing/parallel'),
+    saveRoutingParallel: payload => call('PUT', '/api/routing/parallel', payload),
     getRoutingConfig: () => call('GET', '/api/routing'),
     getRoutingWorkspace: model => call('GET', '/api/routing/workspace' + toQuery({ model })),
     saveRoutingProfile: payload => call('PUT', '/api/routing/profile', payload || {}),
@@ -525,8 +527,8 @@ const BRIDGE_JS: &str = r#"
       call('POST', '/api/accounts/' + encodeURIComponent(String(id || '')) + '/campaigns/redeem', { code }),
     getOfficeaceSubscription: id =>
       call('GET', '/api/accounts/' + encodeURIComponent(String(id || '')) + '/officeace-subscription'),
-    activateOfficeaceSubscription: (id, confirmAgreements) =>
-      call('POST', '/api/accounts/' + encodeURIComponent(String(id || '')) + '/officeace-subscription/activate', { confirmAgreements: confirmAgreements === true }),
+    activateOfficeaceSubscription: (id, confirmAgreements, agreements) =>
+      call('POST', '/api/accounts/' + encodeURIComponent(String(id || '')) + '/officeace-subscription/activate', { confirmAgreements: confirmAgreements === true, agreements: Array.isArray(agreements) ? agreements : [] }),
     // ── Loomy 新手任务（查询 / 一键领取）──
     // 签到完成后的配套动作：界面查询该账号的任务状态，有未领取的弹窗展示并领取
     // （见 ui-islands 的 accounts-dialog-onboarding）。与 `server/src/web_shim.rs`
@@ -899,7 +901,7 @@ const BRIDGE_JS: &str = r#"
     // 只读、只要 `packs[].ui[]` 与 `enabled` 两个字段，但仍然走完整端点：
     // 另开一条「只给页面清单」的端点会让「菜单」与「插件状态」两个事实分开取，
     // 装 / 卸之后两边可能对不上。
-    getPlugins: () => call('GET', '/api/plugins'),
+    getPlugins: rev => call('GET', rev ? '/api/plugins' + toQuery({ rev }) : '/api/plugins'),
     // ── 侧边栏布局（分组 / 顺序 / 显隐）──
     // 布局的权威副本在库里（`kv` 的 `sidebarLayout` 键），页面侧的
     // localStorage 只是首帧缓存 —— 桌面壳与网页端是两个 origin，localStorage
@@ -927,6 +929,13 @@ const BRIDGE_JS: &str = r#"
       apiKey: options && options.apiKey,
       client: options && options.client,
       origin: options && options.origin,
+    })),
+    // 积分报表（按账号 × 天的实测积分消耗）。档位与 dates 的口径同上；
+    // 没有 apiKey / client / origin —— 积分按账号扣，快照里没有「哪把 Key 发的」
+    getStatsCredits: (range, dates) => call('GET', '/api/stats/credits' + toQuery({
+      range,
+      startDate: dates && dates.start,
+      endDate: dates && dates.end,
     })),
     // 筛选条件是可选对象，复用上面 toQuery 的「空值跳过」语义：
     // 清空的输入框不该变成 `?model=` 这种永不命中的条件

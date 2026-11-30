@@ -389,10 +389,7 @@ mod tests {
         let refresh_token = record.refresh_token();
         // 上游改成「整份 to_value + 摘字段」，本仓后续仍按 Map 写回展示字段：
         // 这里把对象取成 Map，最后再包回 Value。
-        let mut public = match record.to_value() {
-            Value::Object(map) => map,
-            other => return other,
-        };
+        let mut public = record.to_value().as_object().cloned().unwrap_or_default();
         let can_refresh = public.get("refreshToken").is_some()
             && public.get("firstKeyfrom").is_some()
             && public.get("latestKeyfrom").is_some();
@@ -460,6 +457,16 @@ mod tests {
             .is_some_and(|value| !value.trim().is_empty())
             || !refresh_token.trim().is_empty();
         public.insert("available".to_string(), Value::Bool(usable));
-        Value::Object(public)
+        let public = Value::Object(public);
+        for key in [
+            "accessToken",
+            "refreshToken",
+            "uuid",
+            "firstKeyfrom",
+            "latestKeyfrom",
+        ] {
+            assert!(public.get(key).is_none(), "{key} 不该出现在公开形态里");
+        }
+        assert_eq!(public.get("canRefresh"), Some(&Value::Bool(true)));
     }
 }

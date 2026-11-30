@@ -17,6 +17,15 @@ pub struct RoutingMember {
     pub model: String,
     pub included: bool,
     pub accounts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_order_mode: Option<super::AccountOrderMode>,
+}
+
+impl RoutingMember {
+    pub fn order_mode(&self) -> super::AccountOrderMode {
+        self.account_order_mode
+            .unwrap_or(super::AccountOrderMode::FollowGroup)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -29,6 +38,8 @@ pub struct RoutingGroup {
     pub description: String,
     pub strategy: String,
     pub sticky: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
     pub members: Vec<RoutingMember>,
 }
 
@@ -36,6 +47,9 @@ impl RoutingGroup {
     pub fn settings(&self, mut base: RoutingSettings) -> RoutingSettings {
         base.strategy = super::RouteStrategy::from_id(&self.strategy);
         base.sticky = super::StickyMode::from_id(&self.sticky);
+        if let Some(priority) = &self.priority {
+            base.priority = super::RoutingPriority::from_id(priority);
+        }
         base
     }
 
@@ -51,6 +65,7 @@ impl RoutingGroup {
             providers,
             strategy: Some(self.strategy.clone()),
             sticky: Some(self.sticky.clone()),
+            priority: self.priority.clone(),
             ..Default::default()
         }
     }

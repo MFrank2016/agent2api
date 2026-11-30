@@ -21,6 +21,15 @@ pub(crate) fn is_isolated() -> bool {
     std::env::var_os(CHILD).is_some()
 }
 
+/// 单测进程没有启动期的 `config::init`：缺快照会让出站脱敏门禁 fail-closed，
+/// 也会让 provider 开关写入直接报错。这里补一次默认初始化，幂等。
+pub(crate) fn ensure_config() {
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| {
+        crate::server::config::init(None);
+    });
+}
+
 pub(crate) fn config_dir() -> PathBuf {
     if is_isolated() {
         PathBuf::from(std::env::var_os("AGENT2API_PROXY_HOME").expect("隔离测试必须指定临时目录"))
@@ -44,21 +53,21 @@ pub(crate) fn with_key<T>(
         }
         result
     };
-    let isolated = is_isolated();
-    KEY_CONTEXT.with(|context| context.set(Some(isolated)));
-    if isolated {
-        apply(PROCESS_KEYS.get_or_init(|| Mutex::new(HashMap::new())))
-    } else {
-        KEYS.with(apply)
-    }
+    // 账号密钥会被 spawn_blocking 里的读取线程用到，线程局部缓存跨不过去，
+    // 统一走进程级表（隔离子进程本来就只用它）。
+    KEY_CONTEXT.with(|context| context.set(Some(true)));
+    apply(PROCESS_KEYS.get_or_init(|| Mutex::new(HashMap::new())))
 }
 
 // 最终短临界区只读已选择的缓存；不读取环境、不初始化密钥、不等待锁。
 pub(crate) fn try_cached_key(name: &'static str) -> Option<[u8; 32]> {
-    let isolated = KEY_CONTEXT.try_with(|context| context.get()).ok().flatten()?;
-    let read = |keys: &Mutex<HashMap<&'static str, [u8; 32]>>| {
-        keys.try_lock().ok()?.get(name).copied()
-    };
+    let isolated = KEY_CONTEXT
+        .try_with(|context| context.get())
+        .ok()
+        .flatten()
+        .unwrap_or(true);
+    let read =
+        |keys: &Mutex<HashMap<&'static str, [u8; 32]>>| keys.try_lock().ok()?.get(name).copied();
     if isolated {
         read(PROCESS_KEYS.get()?)
     } else {
@@ -83,6 +92,7 @@ pub(crate) fn isolated(test: &str, run: impl FnOnce()) {
     let stderr = tempfile::tempfile().unwrap();
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.args(["--exact", test, "--nocapture", "--test-threads=1"]);
+    command.env("RUST_MIN_STACK", crate::WORKER_STACK_BYTES.to_string());
     for (key, _) in std::env::vars_os() {
         let name = key.to_string_lossy();
         if name.starts_with("AGENT2API_") || name.starts_with("WORKBUDDY_") {

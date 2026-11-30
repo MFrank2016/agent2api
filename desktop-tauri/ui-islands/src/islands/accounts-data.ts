@@ -49,6 +49,8 @@ export function usageFailureOf(entry: UsageEntry): {
   message: string
   notConfigured: boolean
   notice: string | null
+  noticeTone: 'warn' | 'muted'
+  verificationRequired: boolean
   credentialDead: boolean
 } | null {
   const failure = usageFailureOfBase(entry)

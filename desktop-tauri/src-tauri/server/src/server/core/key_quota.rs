@@ -119,16 +119,15 @@ pub fn exceeded_rule(entry: &ApiKeyEntry, now_ms: i64) -> Option<KeyQuotaRule> {
     if limit <= 0 {
         return None;
     }
-    let rule = KeyQuotaRule { limit, reset: entry.quota_reset };
+    let rule = KeyQuotaRule {
+        limit,
+        reset: entry.quota_reset,
+    };
     exceeded_in(entry, std::slice::from_ref(&rule), now_ms)
 }
 
 /// 在给定的规则表里找第一条超限的（`None` = 全部通过）。
-fn exceeded_in(
-    entry: &ApiKeyEntry,
-    rules: &[KeyQuotaRule],
-    now_ms: i64,
-) -> Option<KeyQuotaRule> {
+fn exceeded_in(entry: &ApiKeyEntry, rules: &[KeyQuotaRule], now_ms: i64) -> Option<KeyQuotaRule> {
     for rule in rules {
         if rule.limit <= 0 {
             continue;
@@ -151,7 +150,10 @@ fn effective_rules(entry: &ApiKeyEntry) -> Vec<KeyQuotaRule> {
         return entry.quota_rules.clone();
     }
     match entry.quota_tokens {
-        Some(limit) => vec![KeyQuotaRule { limit, reset: entry.quota_reset }],
+        Some(limit) => vec![KeyQuotaRule {
+            limit,
+            reset: entry.quota_reset,
+        }],
         None => Vec::new(),
     }
 }
@@ -201,7 +203,9 @@ fn usage_for_window(entry: &ApiKeyEntry, kind: i64, now_ms: i64) -> i64 {
         // 只在「还没有更新的快照」时写回：另一个线程可能刚抓过一份更新的
         if cache
             .as_ref()
-            .map(|cached| cached.fetched_at <= fresh.as_ref().map(|f| f.fetched_at).unwrap_or(i64::MIN))
+            .map(|cached| {
+                cached.fetched_at <= fresh.as_ref().map(|f| f.fetched_at).unwrap_or(i64::MIN)
+            })
             .unwrap_or(true)
         {
             *cache = fresh;
@@ -252,7 +256,11 @@ fn fetch(now_ms: i64) -> Option<CachedUsage> {
         // （静默无效：界面上规则看着生效了，实际一个请求都拦不住）。
         // 走 `effective_rules` 而不是直接遍历 `quota_rules`：旧字段形态的 Key
         // 也要收集它的窗口，否则升级后旧配额立刻失效。
-        .flat_map(|entry| effective_rules(entry).into_iter().map(|rule| rule.reset.kind()))
+        .flat_map(|entry| {
+            effective_rules(entry)
+                .into_iter()
+                .map(|rule| rule.reset.kind())
+        })
         .collect();
     kinds.sort_unstable();
     kinds.dedup();
@@ -269,26 +277,27 @@ fn fetch(now_ms: i64) -> Option<CachedUsage> {
         .collect();
     // 最早的窗口起点当下界：SQL 读多了由 Rust 侧按种类再筛
     let lower_bound = windows.iter().map(|(_, start)| *start).min()?;
-    let rows = db.with(|conn| {
-        let Ok(mut statement) = conn.prepare(
-            "SELECT api_key_id, ts, total_tokens FROM requests \
+    let rows = db
+        .with(|conn| {
+            let Ok(mut statement) = conn.prepare(
+                "SELECT api_key_id, ts, total_tokens FROM requests \
              WHERE api_key_source = 'key' AND api_key_id != '' AND ts >= ?1",
-        ) else {
-            return None;
-        };
-        let Ok(rows) = statement.query_map([lower_bound], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, i64>(2)?,
-            ))
-        }) else {
-            return None;
-        };
-        Some(rows.filter_map(|item| item.ok()).collect::<Vec<_>>())
-    })
-    // 两层 Option：外层 = 库不可用，内层 = 语句准备/执行失败
-    .flatten()?;
+            ) else {
+                return None;
+            };
+            let Ok(rows) = statement.query_map([lower_bound], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            }) else {
+                return None;
+            };
+            Some(rows.filter_map(|item| item.ok()).collect::<Vec<_>>())
+        })
+        // 两层 Option：外层 = 库不可用，内层 = 语句准备/执行失败
+        .flatten()?;
     let mut by_kind: HashMap<i64, (i64, HashMap<String, i64>)> = HashMap::new();
     for (kind, start) in &windows {
         by_kind.insert(*kind, (*start, HashMap::new()));
@@ -316,7 +325,9 @@ fn fetch(now_ms: i64) -> Option<CachedUsage> {
 /// 直接从明细聚合（`GROUP BY api_key_id`），走 `idx_requests_api_key_ts`。**包含测试
 /// 流量**：模型测试的 `api_key_id` 恒为空串，自然被 `api_key_id != ''` 排除。
 pub fn usage_summary(now_ms: i64) -> HashMap<String, KeyUsage> {
-    let Some(db) = database() else { return HashMap::new() };
+    let Some(db) = database() else {
+        return HashMap::new();
+    };
     let since = now_ms - USAGE_WINDOW_MS;
     let rows = db.with(|conn| {
         let Ok(mut statement) = conn.prepare(
@@ -442,6 +453,7 @@ mod tests {
     /// 与 `core::provider_options` 的用例共用同一把配置锁：本模块的用例也整份
     /// 改 `apiKeys`（读整份 → 改 → 写整份），并行跑会互相盖掉对方的底稿。
     fn lock_config() -> MutexGuard<'static, ()> {
+        crate::test_support::ensure_config();
         crate::server::core::provider_options::CONFIG_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -483,8 +495,8 @@ mod tests {
 
     impl RestoreKeys {
         fn apply(items: Value) -> Self {
-            let previous = config::with_raw(|raw| raw.get(api_keys::KEY_API_KEYS).cloned())
-                .flatten();
+            let previous =
+                config::with_raw(|raw| raw.get(api_keys::KEY_API_KEYS).cloned()).flatten();
             let _ = config::update_raw_field(api_keys::KEY_API_KEYS, items);
             invalidate();
             Self { previous }
@@ -505,8 +517,10 @@ mod tests {
     fn test_db() -> &'static Db {
         static TEST_DB: OnceLock<Db> = OnceLock::new();
         TEST_DB.get_or_init(|| {
-            let path = std::env::temp_dir()
-                .join(format!("agent2api-test-key-quota-{}.db", std::process::id()));
+            let path = std::env::temp_dir().join(format!(
+                "agent2api-test-key-quota-{}.db",
+                std::process::id()
+            ));
             let _ = std::fs::remove_file(&path);
             let db = Db::open(&path).expect("临时库应当能建起来");
             install(Some(db.clone()));
@@ -626,7 +640,11 @@ mod tests {
             "quotaRules": rules,
         }]));
         let effective = effective_rules(&entry);
-        assert_eq!(effective.len(), 2, "两条规则都要保留（叠加约束，不是取最宽）");
+        assert_eq!(
+            effective.len(),
+            2,
+            "两条规则都要保留（叠加约束，不是取最宽）"
+        );
         seed_usage(db, "k-two-rules", now - 60_000, 5);
         invalidate();
         let hit = exceeded_rule(&entry, now);
@@ -640,7 +658,10 @@ mod tests {
     #[test]
     fn no_rules_means_unlimited() {
         let entry = legacy_entry(None, QuotaReset::Daily);
-        assert!(effective_rules(&entry).is_empty(), "空规则 = 无限，热路径不查库");
+        assert!(
+            effective_rules(&entry).is_empty(),
+            "空规则 = 无限，热路径不查库"
+        );
         assert!(!exceeded(&entry, crate::server::logging::now_ms()));
     }
 

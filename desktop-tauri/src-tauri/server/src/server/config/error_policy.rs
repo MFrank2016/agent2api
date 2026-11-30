@@ -110,7 +110,10 @@ fn migrate_untouched_v1_defaults(settings: &mut ErrorSettings) {
     let latest = default_rules();
     for rule in &mut settings.rules {
         if let Some(next) = latest.iter().find(|item| item.kind == rule.kind) {
-            let matches_v1 = v1.iter().find(|item| item.kind == rule.kind).is_some_and(|old| *rule == *old);
+            let matches_v1 = v1
+                .iter()
+                .find(|item| item.kind == rule.kind)
+                .is_some_and(|old| *rule == *old);
             let matches_v2_balance = rule.kind == ErrorKind::Balance && *rule == v2_balance;
             if matches_v1 || matches_v2_balance {
                 *rule = next.clone();

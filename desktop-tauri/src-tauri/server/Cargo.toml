@@ -80,7 +80,10 @@ flate2 = "1"
 # npm 插件包使用 tar.gz；不执行安装脚本。
 tar = "0.4"
 url = "2"
-axum = { version = "0.8", features = ["multipart"] }
+# `ws`：`/v1/responses` 的 WebSocket 入口（Responses API 的 WS 传输，
+# 见 api::responses_ws）。只是入站 upgrade 需要的 feature，
+# 出站 wss（MonkeyCode）仍走 tokio-tungstenite。
+axum = { version = "0.8", features = ["multipart", "ws"] }
 # 提供商出站请求：wreq（reqwest 的分支）—— BoringSSL + 可编程 TLS / HTTP2 指纹。
 # 选它而不是 reqwest 的唯一理由：上游开始按 JA3 / JA4 与 HTTP2 指纹做风控，
 # rustls 默认栈没有可编程的 ClientHello，补不了这一层（见 docs/tls-fingerprint.md）。
@@ -90,6 +93,11 @@ wreq = { version = "6.0.0-rc.31", default-features = false, features = ["tokio-r
 wreq-util = "3.0.0-rc.14"
 # 非提供商出站（云同步 / 更新下载 / 插件包安装）仍用 reqwest + rustls（纯 Rust，
 # 不依赖系统 openssl）+ socks5 出网代理。
+# `system-proxy` 打开 hyper-util 的系统代理匹配器（Windows / macOS 系统设置 +
+# 环境变量）：只有「跟随系统代理」那条出口（`egress::client_for_system_proxy`，
+# 供登录链路与 Antigravity 未配代理的账号使用）依赖它 —— 显式出口（直连 /
+# 指定代理）都显式关掉了自动探测（见 `egress::build_client`），转发链路的
+# 「直连就是直连」语义不受影响。
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "stream", "rustls-tls", "socks", "system-proxy"] }
 # 与 reqwest 共用系统代理解析器；仅在用户主动读取时导入 HTTPS 出口。
 hyper-util = { version = "0.1.20", features = ["client-proxy", "client-proxy-system"] }
