@@ -708,6 +708,8 @@ pub struct PlanMeta<'a> {
     pub max_accounts: &'a HashMap<String, u64>,
     /// 粘性命中的账号 id（`None` = 无命中）
     pub sticky_account: Option<&'a str>,
+    /// 粘性命中是否高于消耗顺序（上游 `routingPriority` 档位）
+    pub sticky_beats_order: bool,
 }
 
 /// 时间戳 → 「HH:MM」短文案（原因句里用，按**操作者本机时区** —— 与请求
@@ -876,14 +878,16 @@ pub fn plan_route(
     // 粘性命中的可用账号提到最前（它可用，请求就会走它 —— 排序必须如实反映）。
     let mut arranged = base_order(&ordered, counts, now, meta);
     let mut sticky_hit = false;
-    if let Some(hit) = meta.sticky_account {
-        if let Some(index) = arranged
-            .iter()
-            .position(|account| account_id(account) == Some(hit))
-        {
-            let hit_account = arranged.remove(index);
-            arranged.insert(0, hit_account);
-            sticky_hit = true;
+    if meta.sticky_beats_order {
+        if let Some(hit) = meta.sticky_account {
+            if let Some(index) = arranged
+                .iter()
+                .position(|account| account_id(account) == Some(hit))
+            {
+                let hit_account = arranged.remove(index);
+                arranged.insert(0, hit_account);
+                sticky_hit = true;
+            }
         }
     }
     let rank_of = |account: &Value, table: &HashMap<String, i64>| -> bool {
@@ -1116,6 +1120,7 @@ mod plan_tests {
             open,
             limiter_blocked: &limiter,
             sticky_account: sticky,
+            sticky_beats_order: true,
             rpm_blocked: &rpm_blocked,
             max_accounts: &max_accounts,
         };
@@ -1291,6 +1296,7 @@ mod plan_tests {
             open: &empty_s,
             limiter_blocked: &limiter,
             sticky_account: None,
+            sticky_beats_order: true,
             rpm_blocked: &rpm_blocked,
             max_accounts: &max_accounts,
         };
@@ -1366,6 +1372,7 @@ mod plan_tests {
                 open: &empty_s,
                 limiter_blocked: &limiter,
                 sticky_account: None,
+                sticky_beats_order: true,
                 rpm_blocked: &rpm_blocked,
                 max_accounts: &max_accounts,
             };
@@ -1455,6 +1462,7 @@ mod plan_tests {
             open: &empty_s,
             limiter_blocked: &limiter,
             sticky_account: None,
+            sticky_beats_order: true,
             rpm_blocked,
             max_accounts,
         };

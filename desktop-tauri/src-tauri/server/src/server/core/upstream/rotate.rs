@@ -260,6 +260,7 @@ fn select_target_account_sync(
         sticky_account: snap.sticky_hit.as_deref(),
         rpm_blocked: &rpm_blocked,
         max_accounts: &max_accounts,
+        sticky_beats_order: settings.priority.sticky_beats_order(),
     };
     let plan = routing::plan_route(&candidates, keys, &counts, tried_ids, now, &meta);
     let mut decision = decision_json(&plan, &settings, &strategies, now);
@@ -1000,6 +1001,7 @@ pub(super) fn pick_next_account(
         sticky_account: None,
         rpm_blocked: &rpm_blocked,
         max_accounts: &max_accounts,
+        sticky_beats_order: config::routing_settings().priority.sticky_beats_order(),
     };
     let plan = routing::plan_route(&candidates, keys, &counts, tried_ids, now, &meta);
     plan.ordered.into_iter().next().map(|entry| entry.account)
@@ -1041,6 +1043,7 @@ fn decision_json(
         "strategyLabel": strategies.default.label(),
         "strategies": Value::Object(providers),
         "sticky": settings.sticky.as_str(),
+        "priority": settings.priority.as_str(),
         "stickyHit": plan.sticky_hit,
         "picked": plan.ordered.first().map(|entry| entry.id.clone()).unwrap_or_default(),
         "ordered": plan.ordered.iter().take(12).map(entry_json).collect::<Vec<_>>(),

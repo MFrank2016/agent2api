@@ -228,6 +228,7 @@ mod tests {
                 rpm_blocked: &self.rpm_blocked,
                 max_accounts: &self.max_accounts,
                 sticky_account: self.sticky_account.as_deref(),
+                sticky_beats_order: true,
             }
         }
     }

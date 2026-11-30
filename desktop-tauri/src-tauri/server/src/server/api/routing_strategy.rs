@@ -169,9 +169,28 @@ fn parse_strategy_patch(object: &Map<String, Value>) -> Result<RoutingStrategyPa
     Ok(patch)
 }
 
-/// 附加维度那半边的解析（粘性 / 退避 / 垫底 / 熔断）。
+/// 附加维度那半边的解析（粘性 / 生效优先级 / 退避 / 垫底 / 熔断）。
 fn parse_routing_patch(object: &Map<String, Value>) -> Result<RoutingPatch, String> {
     let mut patch = RoutingPatch::default();
+
+    if let Some(value) = object.get(config::KEY_ROUTING_PRIORITY) {
+        if !value.is_null() {
+            let Some(text) = value.as_str() else {
+                return Err(format!("{} 必须是字符串", config::KEY_ROUTING_PRIORITY));
+            };
+            let known = [
+                config::ROUTING_PRIORITY_STICKY,
+                config::ROUTING_PRIORITY_CONSUMPTION,
+            ];
+            if !known.contains(&text) {
+                return Err(format!(
+                    "未知的生效优先级「{text}」（只支持 {}）",
+                    known.join(" / ")
+                ));
+            }
+            patch.priority = Some(config::RoutingPriority::from_id(text));
+        }
+    }
 
     if let Some(value) = object.get(config::KEY_ROUTING_STICKY) {
         if !value.is_null() {

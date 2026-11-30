@@ -133,6 +133,7 @@ pub(crate) fn routing_json(settings: config::RoutingSettings) -> Value {
             config::routing_strategy_settings().default,
         ),
         config::KEY_ROUTING_STICKY: settings.sticky.as_str(),
+        config::KEY_ROUTING_PRIORITY: settings.priority.as_str(),
         config::KEY_ROUTING_FAILOVER_BACKOFF: settings.failover_backoff,
         config::KEY_ROUTING_SINK: settings.sink,
         config::KEY_ROUTING_BREAKER_ENABLED: settings.breaker_enabled,
@@ -248,6 +249,7 @@ pub(crate) fn queue_for_accounts(state: &ServerState, model: Option<String>, acc
         sticky_account: None,
         rpm_blocked: &rpm_blocked,
         max_accounts: &max_accounts,
+        sticky_beats_order: settings.priority.sticky_beats_order(),
     };
     let plan = routing::plan_route(&scoped, &keys, &counts, &[], now, &meta);
     let entry_json = |entry: &routing::PlanEntry| {
@@ -265,6 +267,7 @@ pub(crate) fn queue_for_accounts(state: &ServerState, model: Option<String>, acc
     json!({
         "strategy": strategies.default.as_str(),
         "sticky": settings.sticky.as_str(),
+        "priority": settings.priority.as_str(),
         "model": model.clone().map(Value::String).unwrap_or(Value::Null),
         "modelKnown": model.as_ref().map(|_| !providers.is_empty()),
         "lastRequestModel": snapshot.last_request_model(),
