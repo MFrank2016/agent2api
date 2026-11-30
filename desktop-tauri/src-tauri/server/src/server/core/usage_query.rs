@@ -526,11 +526,11 @@ async fn sweep_due(store: &AccountStore) {
     let now = logging::now_ms();
     // 全量账号快照（不看启用 / 可用）：Token 事实表要覆盖所有配了规则的账号，
     // 包括禁用的 —— 用户重新启用时读数已经在，不用等下一轮刷新才生效
-    let all_accounts: Vec<Value> = store
-        .list_accounts()
-        .get("accounts")
-        .and_then(Value::as_array)
-        .cloned()
+    let mut accounts_snapshot = store.list_accounts();
+    let all_accounts: Vec<Value> = accounts_snapshot
+        .get_mut("accounts")
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
         .unwrap_or_default();
     limiter::refresh(&all_accounts);
     limiter::enforce_disable(store, &all_accounts);
@@ -539,10 +539,11 @@ async fn sweep_due(store: &AccountStore) {
         limiter::refresh_token_facts(&kinds);
         enforce_token_disable(store, &all_accounts, now);
     }
-    let due: Vec<(Value, i64)> = match resolve_batch_targets(store, None, None) {
-        Ok((targets, _skipped)) => targets,
-        Err(_) => return, // 目标集合解析失败（库不可用等）：这一轮什么都不做
-    }
+    let targets: Vec<Value> = all_accounts
+        .into_iter()
+        .filter(|account| account.get("available").and_then(Value::as_bool).unwrap_or(true))
+        .collect();
+    let due: Vec<(Value, i64)> = targets
     .into_iter()
     .filter(supports_usage)
     .filter(|account| !crate::server::core::plugin_host::operations::active_for_provider(
