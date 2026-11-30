@@ -82,14 +82,31 @@ impl RoutingSnapshot {
 
 impl AccountStore {
     pub(crate) fn routing_snapshot(&self) -> Arc<RoutingSnapshot> {
-        let Some(db) = self.database() else { return empty() };
+        let Some(db) = self.database().cloned() else { return empty() };
         let cache = self.snapshot_cache();
         let metadata = crate::server::core::providers::catalog::generation();
         let beijing_day = crate::server::core::beijing::today_key();
         if let Some(snapshot) = fresh(cache, db.account_revision(), metadata, &beijing_day) {
             return snapshot;
         }
-        crate::server::core::blocking::in_place(|| self.build_routing_snapshot(db))
+        let stale = cache.state.read().ok().and_then(|state| {
+            state.as_ref().map(|cached| cached.snapshot.clone())
+        });
+        if let Some(snapshot) = stale {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                if let Ok(guard) = cache.build.try_lock() {
+                    let store = self.clone();
+                    crate::spawn_task(async move {
+                        let _ = crate::server::core::blocking::run(move || {
+                            store.build_routing_snapshot(&db)
+                        }).await;
+                    });
+                    drop(guard);
+                }
+            }
+            return snapshot;
+        }
+        crate::server::core::blocking::in_place(|| self.build_routing_snapshot(&db))
     }
 
     fn build_routing_snapshot(&self, db: &crate::server::db::Db) -> Arc<RoutingSnapshot> {
