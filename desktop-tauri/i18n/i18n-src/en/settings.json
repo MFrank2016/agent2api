@@ -77,6 +77,11 @@
   "{lines} 行 · {chars} 字符": "{lines} lines · {chars} characters",
   "{lines} 行、{chars} 字符（按当前草稿计）": "{lines} lines, {chars} characters (based on the current draft)",
   "{minutes} 分钟": "{minutes} minutes",
+  "1 分钟": "1 minute",
+  "{hours} 小时": "{hours} hours",
+  "1 小时": "1 hour",
+  "{days} 天": "{days} days",
+  "1 天": "1 day",
   "{models} 同时出现在两块设置里，会按「辅助识图」处理。想改的话，把其中一个从这边的模型名单里去掉。": "{models} appears in both blocks and will be handled by assisted image reading. To change that, remove it from one of the model lists.",
   "{mode}生效：上游收到的 system 来自{source}{lines}。": "{mode} in effect: the system prompt sent upstream comes from {source}{lines}.",
   "{m} 分 {s} 秒": "{m}m {s}s",
@@ -1685,5 +1690,6 @@
   "，替换前的数据已备份为 {name}": ", the pre-replace data was backed up as {name}",
   "，自定义提供商新增 {added} 个、更新 {updated} 个": ", custom providers: {added} added, {updated} updated",
   "；开关关闭时词表不执行": "; rules do not run while masking is disabled",
-  "；网页管理面板已一并开放（浏览器打开同一地址）": "; the web admin panel is also open (open the same address in a browser)"
+  "；网页管理面板已一并开放（浏览器打开同一地址）": "; the web admin panel is also open (open the same address in a browser)",
+  "「跟随全局」与「显式设为关」是两种不同的语义：前者这一家没有单独设置过，全局开关一变它跟着变；后者固定为关，无论全局怎么改。所以三档不能压成两档 —— 否则一旦覆盖过就再也回不到跟随全局。自定义提供商只读「关键词替换」与「剥离思考标签」，不读「保活换行丢弃」（丢帧依据只来自 WorkBuddy / AutoClaw 两家的实测），所以那一项对它们不显示。": "\"Follow global\" and \"explicitly off\" are two different semantics: the former means this provider has never been configured separately, so it follows any change to the global switch; the latter is fixed to off regardless of the global setting. The three states therefore cannot be collapsed into two — otherwise once you override a setting you can never return to following the global one. Custom providers only read \"keyword replacement\" and \"strip thinking tags\", not \"discard keep-alive newlines\" (the evidence for dropped frames comes only from real-world tests on WorkBuddy / AutoClaw), so that option is not shown for them."
 }

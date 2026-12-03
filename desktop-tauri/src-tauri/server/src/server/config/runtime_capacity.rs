@@ -37,6 +37,7 @@ pub struct CapacitySettings {
 }
 
 impl Default for CapacitySettings {
+    /// 排队内存默认 512 MiB：最大对话消息（128 MiB）按内存估算约占两倍，默认值要能让它排得进队。
     fn default() -> Self {
         Self {
             mode: CapacityMode::Auto,

@@ -274,7 +274,9 @@ pub fn canonical_client(client: &str) -> String {
 /// 这次请求该走哪条规则：按列表顺序取第一条命中的 —— 顺序即优先级。
 pub fn match_rule(settings: &TitleRoutes, client: &str) -> Option<TitleRule> {
     let wanted = canonical_client(client);
-    settings.rules.iter()
+    settings
+        .rules
+        .iter()
         .filter(|rule| effective(rule))
         .find(|rule| rule.clients.iter().any(|id| canonical_client(id) == wanted))
         .cloned()

@@ -126,8 +126,11 @@ fn preview_json(state: &ServerState, payload: Preview) -> Value {
     let queue = state.upstream().route_queue_facts(now);
     let facts = crate::server::core::limiter::sources::facts();
     let counters = crate::server::core::limiter::counter::facts();
+    let mut free_cache = crate::server::core::limiter::evaluate::FreeModelCache::default();
     let limiter: std::collections::HashSet<String> = candidates.iter()
-        .filter(|account| crate::server::core::limiter::evaluate::blocked(account, &keys.for_account(account), &facts, &counters, now))
+        .filter(|account| crate::server::core::limiter::evaluate::blocked_cached(
+            account, &keys.for_account(account), &facts, &counters, now, &mut free_cache,
+        ))
         .map(routing_groups::attempt_key).collect();
     let strategies = config::routing_strategy_settings();
     let routing_state = state.upstream().routing();

@@ -211,7 +211,10 @@ pub fn remove(provider_id: &str, key: &str) -> Result<(), String> {
         return Err("providerOptions 不是对象".to_string());
     };
     let mut emptied = false;
-    if let Some(entry) = options_map.get_mut(provider_id).and_then(Value::as_object_mut) {
+    if let Some(entry) = options_map
+        .get_mut(provider_id)
+        .and_then(Value::as_object_mut)
+    {
         entry.remove(key);
         emptied = entry.is_empty();
     }
@@ -223,7 +226,11 @@ pub fn remove(provider_id: &str, key: &str) -> Result<(), String> {
         "[Config]",
         &format!(
             "provider 开关 {provider_id}.{key} 已删除（回到跟随全局）{}",
-            if saved { "" } else { "（落库失败，本次运行内仍生效）" }
+            if saved {
+                ""
+            } else {
+                "（落库失败，本次运行内仍生效）"
+            }
         ),
     );
     Ok(())
@@ -257,7 +264,7 @@ mod tests {
         if config::with_raw(|_| ()).is_some() {
             return;
         }
-        let _ = config::update_raw_field(config_key(), Value::Object(Map::new()));
+        crate::test_support::ensure_config();
     }
 
     /// 绕开 `set()` 的 provider 校验，直接往配置里落一条开关 —— 模拟

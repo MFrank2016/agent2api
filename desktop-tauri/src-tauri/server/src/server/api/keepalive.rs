@@ -341,11 +341,13 @@ mod tests {
             model: "test-model".to_string(),
             client_model: String::new(),
             client_reasoning: String::new(),
+            client_protocol: "chat_completions".to_string(),
             source: Default::default(),
             status: 200,
             raw_request: None,
             raw_response: None,
             is_test: false,
+            is_stream: false,
         }
     }
 

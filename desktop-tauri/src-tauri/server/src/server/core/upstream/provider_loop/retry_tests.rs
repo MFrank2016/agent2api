@@ -139,6 +139,7 @@ impl Drop for MockUpstream {
 }
 
 async fn upstream(responses: Vec<(u16, &'static str, &'static str)>) -> MockUpstream {
+    crate::test_support::ensure_config();
     assert!(!responses.is_empty());
     let hits = Arc::new(AtomicUsize::new(0));
     let count = hits.clone();

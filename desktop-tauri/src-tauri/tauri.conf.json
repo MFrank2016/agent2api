@@ -18,13 +18,8 @@
     "active": true,
     "publisher": "Agent2API",
     "copyright": "Copyright (c) 2026 Agent2API",
-    "targets": [
-      "nsis"
-    ],
-    "resources": [
-      "../../licenses",
-      "../../LICENSE"
-    ],
+    "targets": ["nsis"],
+    "resources": ["../../licenses", "../../LICENSE"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -38,9 +33,7 @@
         "installerIcon": "icons/icon.ico",
         "installerHooks": "nsis-hooks.nsh",
         "template": "nsis-template.nsi",
-        "languages": [
-          "SimpChinese"
-        ]
+        "languages": ["SimpChinese"]
       }
     },
     "shortDescription": "Agent2API · 多提供商本地网关",

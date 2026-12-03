@@ -77,6 +77,11 @@
   "{lines} 行 · {chars} 字符": "{lines} linhas · {chars} caracteres",
   "{lines} 行、{chars} 字符（按当前草稿计）": "{lines} linhas, {chars} caracteres (com base no rascunho atual)",
   "{minutes} 分钟": "{minutes} minutos",
+  "1 分钟": "1 minuto",
+  "{hours} 小时": "{hours} horas",
+  "1 小时": "1 hora",
+  "{days} 天": "{days} dias",
+  "1 天": "1 dia",
   "{models} 同时出现在两块设置里，会按「辅助识图」处理。想改的话，把其中一个从这边的模型名单里去掉。": "{models} aparece nos dois blocos e será tratado por leitura assistida de imagem. Para mudar isso, remova-o de uma das listas.",
   "{mode}生效：上游收到的 system 来自{source}{lines}。": "Modo {mode} ativo: o system enviado ao upstream vem de {source}{lines}.",
   "{m} 分 {s} 秒": "{m}m {s}s",
@@ -1687,5 +1692,6 @@
   "，替换前的数据已备份为 {name}": ", os dados pré-substituição foram backupados como {name}",
   "，自定义提供商新增 {added} 个、更新 {updated} 个": ", provedores personalizados: {added} adicionados, {updated} atualizados",
   "；开关关闭时词表不执行": "; as regras não são executadas quando o mascaramento está desativado",
-  "；网页管理面板已一并开放（浏览器打开同一地址）": "; o painel de administração web também está aberto (acesse pelo mesmo endereço no navegador)"
+  "；网页管理面板已一并开放（浏览器打开同一地址）": "; o painel de administração web também está aberto (acesse pelo mesmo endereço no navegador)",
+  "「跟随全局」与「显式设为关」是两种不同的语义：前者这一家没有单独设置过，全局开关一变它跟着变；后者固定为关，无论全局怎么改。所以三档不能压成两档 —— 否则一旦覆盖过就再也回不到跟随全局。自定义提供商只读「关键词替换」与「剥离思考标签」，不读「保活换行丢弃」（丢帧依据只来自 WorkBuddy / AutoClaw 两家的实测），所以那一项对它们不显示。": "'Seguir o global' e 'desligado explicitamente' são semânticas diferentes: o primeiro significa que este provedor nunca teve uma configuração própria, então ele acompanha a mudança do interruptor global; o segundo fica fixo como desligado, independentemente do global. Portanto os três níveis não podem ser reduzidos a dois — caso contrário, depois de substituir a configuração nunca mais será possível voltar a seguir o global. Provedores personalizados leem apenas 'substituição de palavras-chave' e 'remover tags de pensamento', e não leem 'descartar quebras de linha na manutenção' (a evidência de perda de frames vem apenas de testes reais no WorkBuddy / AutoClaw), então essa opção não é exibida para eles."
 }

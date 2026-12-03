@@ -108,6 +108,7 @@ mod tests {
     /// 用例串行跑：本模块改的是进程级配置快照，与 `core::provider_options`
     /// 的用例共用同一把锁（`config::update` 是非原子读改写）。
     fn hold_config() -> std::sync::MutexGuard<'static, ()> {
+        crate::test_support::ensure_config();
         crate::server::core::provider_options::CONFIG_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())

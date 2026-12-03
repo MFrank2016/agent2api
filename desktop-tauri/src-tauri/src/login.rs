@@ -664,6 +664,12 @@ fn allowed_hosts(provider: &str) -> Option<&'static [&'static str]> {
         // 的 verification_uri，主机由上游给、不可穷举（与 Qoder / ZCode / Cline 同一
         // 情形）；落进默认分支会拿到 WorkBuddy 的白名单 → 授权窗口白屏。
         //
+        // 插件登录走的是 `run_dynamic_login`，不查这张表而是用插件申报的
+        // `allowed_hosts`，插件那边同样必须申报为空：最后 302 到的云端回调
+        // （`agentarts…myhuaweicloud.com/v1/claw/auth/callback`）就是云端记下授权码的
+        // 地方，只列 `auth.huaweicloud.com` 会把这一跳静默拦下，表现为
+        // 「验证码输完不跳转、轮询一直未就绪」，系统浏览器里却一切正常。
+        //
         // OrcaTerm（腾讯云遨驰终端）同样不设限：登录窗口开在官方 OAuth 授权页
         // （`orcaterm.com/oauth/authorize`），它会 302 到 `open.weixin.qq.com`
         // 的微信二维码（`qrconnect`），沿途还会拉 `res.wx.qq.com` 的样式与
@@ -1576,6 +1582,9 @@ async fn run_dynamic_login(
             let seen = Arc::new(AtomicBool::new(false));
             let nav_seen = seen.clone();
             let direct_callback = provider == "codearts";
+            // 华为云登录页（auth.huaweicloud.com）把 IAM 用户、华为账号、企业联邦等入口
+            // 用 window.open(…, "_blank") 打开；CodeArts 与 OfficeAce 开的是同一张页面。
+            let huawei_login_page = matches!(provider, "codearts" | "officeace");
             let capture_doubao = provider == "doubaowork";
             let app_for_popup = app.clone();
             let window_label = login_window_label(flow);
@@ -1601,8 +1610,8 @@ async fn run_dynamic_login(
                     // window.open / target="_blank" 打开；仅转发回调 URL 会导致点击这些入口
                     // 静默无响应。这里将策略允许范围内的目标改道在当前窗口打开，既保持单窗与策略
                     // 校验，又不放开未受控的新窗口。
-                    if direct_callback && (policy.is_callback(&url)
-                        || (url.as_str() != "about:blank" && policy.allows(&url)))
+                    if (direct_callback && policy.is_callback(&url))
+                        || (huawei_login_page && url.as_str() != "about:blank" && policy.allows(&url))
                     {
                         let handle = app_for_popup.clone();
                         let label = window_label.clone();

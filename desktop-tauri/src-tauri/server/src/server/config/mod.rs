@@ -74,6 +74,7 @@ pub(crate) mod error_policy;
 mod error_policy_types;
 pub(crate) mod model_key_source;
 mod mutations;
+pub(crate) mod parallel_policy;
 pub(crate) mod plugin_task_grants;
 pub(crate) mod prompt_rules;
 pub(crate) mod runtime_capacity;
@@ -103,7 +104,6 @@ pub use routing_profiles::{
     validate_shape as validate_routing_profile, RoutingProfile, RoutingProfiles,
     RoutingProviderScope, KEY_ROUTING_PROFILES,
 };
-
 
 pub use privacy_config::{save_privacy_settings, PrivacySaveError, KEY_PRIVACY_REDACTION};
 pub use sanitize_config::{
@@ -150,6 +150,7 @@ pub struct RuntimeConfig {
     /// 失败请求就用新值，不重启进程），解析一次存下来最省事。
     retry: RetrySettings,
     error_policy: std::sync::Arc<error_policy::ErrorPolicySnapshot>,
+    parallel_policy: std::sync::Arc<parallel_policy::ParallelPolicySnapshot>,
     /// 上游请求的四项超时（设置页「通用 → 请求超时」区域）。
     ///
     /// 与 retry 同一理由：转发层**每次发送 / 每次分片**都要取它（改完设置
@@ -281,7 +282,7 @@ pub struct RuntimeConfig {
     /// （见 `KEY_MODELS_DEV_ENABLED`）。低频读取（只在模型元数据刷新发起时问
     /// 一次），与 `captcha_enabled` 同一模式解析一次存下来。
     models_dev_enabled: bool,
-    /// 系统提示词设置（设置页「通用 → 系统提示词」）。
+    /// 系统提示词设置（设置页「网关 → 系统提示词」）。
     ///
     /// 与 `sanitize_fingerprints` 同一理由（转发层逐请求取一次，改完下一个请求
     /// 生效），另外多一件事：**提示词文件在构造快照时就读完**（见 `prompt_from`），
@@ -311,6 +312,12 @@ impl RuntimeConfig {
         &self,
     ) -> std::sync::Arc<error_policy::ErrorPolicySnapshot> {
         self.error_policy.clone()
+    }
+
+    pub(crate) fn parallel_policy_snapshot(
+        &self,
+    ) -> std::sync::Arc<parallel_policy::ParallelPolicySnapshot> {
+        self.parallel_policy.clone()
     }
 
     /// 当前是否存在启用的 Key 配置（含旧字段和环境变量）；不表示模型可免鉴权。
@@ -632,6 +639,7 @@ fn build(raw: Map<String, Value>) -> RuntimeConfig {
         scheduled,
         retry,
         error_policy: error_policy::from_raw(&raw),
+        parallel_policy: parallel_policy::from_raw(&raw),
         timeouts,
         queue,
         captcha_pool,
@@ -2141,9 +2149,10 @@ pub fn set_routing(patch: RoutingPatch) -> bool {
             next.sticky = sticky;
         }
         if let Some(priority) = patch.priority {
-            config
-                .raw
-                .insert(KEY_ROUTING_PRIORITY.to_string(), Value::from(priority.as_str()));
+            config.raw.insert(
+                KEY_ROUTING_PRIORITY.to_string(),
+                Value::from(priority.as_str()),
+            );
             next.priority = priority;
         }
         let mut write_bool = |key: &str, value: bool, slot: &mut bool| {
@@ -3160,6 +3169,7 @@ mod mask_settings_tests {
 
     #[test]
     fn mask_settings_roundtrip_through_patch_and_snapshot() {
+        crate::test_support::ensure_config();
         let _guard = hold_config();
         // 起点固定：先回到出厂态，免得别的用例留下的状态改变判据
         let _ = set_mask_settings(MaskPatch {
