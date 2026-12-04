@@ -1,3 +1,5 @@
+import { hasServerSettings, target } from "./desktop-connection";
+import { DesktopServers } from "./desktop-servers";
 import * as React from "react";
 import { mountOnPage } from "../island-lazy";
 import { flushSync } from "react-dom";
@@ -410,8 +412,8 @@ function RefreshButton({ id, onClick }: { id: string; onClick: () => void }) {
 /* ─── 通用分类 ─────────────────────────────── */
 
 function GeneralPane({ snap }: { snap: SettingsSnapshot }) {
-  const app = snap.app
-  const [loginNoAutoOpen, setLoginNoAutoOpen] = useLoginNoAutoOpen()
+  const app = snap.app;
+  const [loginNoAutoOpen, setLoginNoAutoOpen] = useLoginNoAutoOpen();
   // 轻量模式只挂在「关闭到托盘」上（关闭即退出时没有窗口可轻量），
   // 状态行按 未开启托盘 → 开启托盘 → 轻量模式 三级派生
   const appState =
@@ -475,21 +477,25 @@ function GeneralPane({ snap }: { snap: SettingsSnapshot }) {
         </CardContent>
       </Card>
 
-      <Card render={<section />} className='panel'>
-        <PanelHead title={t('账号登录')} />
-        <CardContent className='panel-body'>
-          <div className='settings-switches'>
+      <Card render={<section />} className="panel">
+        <PanelHead title={t("账号登录")} />
+        <CardContent className="panel-body">
+          <div className="settings-switches">
             <SwitchRow
-              id='settings-login-no-auto-open'
-              label={t('使用系统浏览器时不自动打开')}
+              id="settings-login-no-auto-open"
+              label={t("使用系统浏览器时不自动打开")}
               checked={loginNoAutoOpen}
               onCheckedChange={setLoginNoAutoOpen}
             />
           </div>
-          <div className='settings-state'>
+          <div className="settings-state">
             {loginNoAutoOpen
-              ? t('使用系统浏览器登录时，仅在弹窗内生成只读授权链接供复制，不自动拉起默认浏览器。')
-              : t('使用系统浏览器登录时，自动拉起默认浏览器，同时在弹窗内保留授权链接供复制。')}
+              ? t(
+                  "使用系统浏览器登录时，仅在弹窗内生成只读授权链接供复制，不自动拉起默认浏览器。",
+                )
+              : t(
+                  "使用系统浏览器登录时，自动拉起默认浏览器，同时在弹窗内保留授权链接供复制。",
+                )}
           </div>
         </CardContent>
       </Card>
@@ -740,7 +746,7 @@ function DisplayPane() {
         </CardContent>
       </Card>
 
-      <GraphicsSettingsPanel />
+      {!target() && <GraphicsSettingsPanel />}
 
       <Card render={<section />} className="panel">
         <PanelHead title={t("语言设置")} tip={TIPS.displayLanguage} />
@@ -928,7 +934,11 @@ const PROVIDER_OPTION_KEYS: ReadonlyArray<{
   label: string;
   custom: boolean;
 }> = [
-  { key: "sanitizeBlacklistFingerprints", label: t("关键词替换"), custom: true },
+  {
+    key: "sanitizeBlacklistFingerprints",
+    label: t("关键词替换"),
+    custom: true,
+  },
   { key: "stripLeadingThink", label: t("剥离思考标签"), custom: true },
   { key: "stripNewlineKeepalive", label: t("保活换行丢弃"), custom: false },
 ];
@@ -1631,7 +1641,7 @@ function SecurityPane({ snap }: { snap: SettingsSnapshot }) {
     <>
       <PrivacyPanel snap={snap} />
 
-      <Card render={<section />} className='panel'>
+      <Card render={<section />} className="panel">
         <PanelHead
           title={t("网关跨域访问（CORS）")}
           tip={TIPS.cors}
@@ -2342,6 +2352,7 @@ function useAdminPanels(category: string): Set<string> {
         ).__TAURI_INTERNALS__;
         if (!internals?.invoke) return;
         const result = await internals.invoke("api_request", {
+          connection: window.wbServerConnection,
           request: { method: "GET", path: "/api/plugins", body: null },
         });
         const envelope = result as { data?: { adminPanels?: string[] } } | null;
@@ -2442,6 +2453,11 @@ function SettingsPage() {
       </div>
 
       <div className="settings-panes" ref={panesRef}>
+        {hasServerSettings() && snap.category === "server" && (
+          <div className="settings-pane active" data-cat="server">
+            <DesktopServers />
+          </div>
+        )}
         <div className={paneClass("general")} data-cat="general">
           <GeneralPane snap={snap} />
         </div>
@@ -2452,7 +2468,8 @@ function SettingsPage() {
           <DisplayPane />
         </div>
         <div className={paneClass("gateway")} data-cat="gateway">
-          <NetworkAccessPanel snap={snap} />
+          {!target() && <NetworkAccessPanel snap={snap} />}
+
           {/* 图片兼容已搬到「路由 → 特殊请求路由 → 图片兼容」：它与账号路由是同一层
               （都在模型解析时改写请求），留在设置页会让「改哪只模型」散落在两处。 */}
           <ClientIdentificationPanel

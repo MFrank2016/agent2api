@@ -178,7 +178,11 @@ export function DailyAccountList({
   entries,
   showProvider,
 }: {
-  entries: Array<{ group: ProviderGroup; accounts: CheckinAccount[] }>;
+  entries: Array<{
+    group: ProviderGroup;
+    accounts: CheckinAccount[];
+    continued?: boolean;
+  }>;
   showProvider: boolean;
 }): React.ReactElement {
   const [inspectAccount, setInspectAccount] =
@@ -194,7 +198,10 @@ export function DailyAccountList({
             {showProvider ? (
               <div className="ck-account-group">
                 <ProviderLogo id={entry.group.id} label={entry.group.label} />
-                <span>{t(entry.group.label)}</span>
+                <span>
+                  {t(entry.group.label)}
+                  {entry.continued ? t("（续）") : ""}
+                </span>
                 <span className="text-muted-foreground">
                   {t("{done} / {total} 个账号已签", {
                     done: entry.group.doneCount,

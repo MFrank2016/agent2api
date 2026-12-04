@@ -22,13 +22,13 @@ description: Agent2API（workbuddy）仓库的协作与发版规范 —— 分�
 
 | 仓库 | 角色 | 里面有什么 |
 |---|---|---|
-| `aimod-cc/Agent2API` | **源码仓库**（就是当前仓库） | 代码、文档、`build.yml`（只做派发，不编译）。推 `v*` tag 只跑一个十几秒的 job |
-| `Agent2Builder/agent2api-releases` | **构建仓库**（专用账号下） | `release.yml` 构建安装包，`publish-installers.yml` 发布并同步源码仓库，`docker.yml` 发布双架构镜像。Android / iOS / Docker / 分发签名密钥在这里 |
-| `ProvidersPlugin/Agent2Providers` | **插件源码仓库** | 插件实现、打包 / 签名 / 验证脚本；独立 tag 产出 5 平台 pack |
-| `Agent2Builder/agent2api-providers-releases` | **插件 Release 仓库** | 挂 `agent2api-providers-<版本>-<target>.zip` ×5；网关 `FALLBACK_REPO` 指向它 |
-| `Agent2plugin/Agent2plugin` | **索引仓库** | `index.json`（插件包在哪）与 `app.json`（桌面端安装包在哪）。换构建仓库改这里，不必发版 |
+| **主程序源码** | `aimod-cc/Agent2API`（当前仓库） | 源码、文档、`.github/workflows/build.yml`（推 `v*` tag 只做派发，不编译） |
+| **独立插件源码** | `Agent2Providers` / `Agent2WebProviders` / `Agent2TaskPlugins` / `Agent2LocalCollectors`（子目录 `plugin/`） | 单提供商独立 WASM 包与 SDK、定时任务插件与本机用量采集插件；分别通过 `wasm-build.yml`（`wasm-<id>-v*`）、`task-build.yml`（`task-<id>-v*`）、`collector-build.yml`（`collector-<id>-v*`）及批量 `build.yml`（`v*`）派发构建 |
+| **主程序构建仓库** | `Agent2Builder/agent2api-releases` | `release.yml` 构建全平台包，`publish-installers.yml` 校验安装包、镜像源码仓库并向官网后台上报发布，`docker.yml` 发布双架构镜像。**主程序签名密钥只在这里** |
+| **插件构建仓库** | `Agent2Builder/agent2api-providers-releases` | `wasm-release.yml` / `wasm-batch-release.yml` / `task-release.yml` / `collector-release.yml` / `publish-wasm-artifacts.yml` 构建并签名各类型插件包、同步发布到官网后台 |
+| **官网、后台与 R2 / CDN** | `Agent2API-Website`（`agent2api.dev`）、`Agent2API-Admin`（`oyl.agent2api.dev`）、`cdn.agent2api.dev` | 接收 CI 带签名上报（`/api/ci/releases`、`/api/ci/plugins`），托管安装包与插件包，并生成 CDN feed（`cdn.agent2api.dev/agent2api/feeds/...`）供客户端优先读取，兜底走 `agent2api.dev/api/...` |
 
-> 注：插件签名私钥 `AGENT2API_PLUGIN_KEY` 在**插件 Release 仓库**，不在网关构建仓库；两边凭据互不复用。
+> 注：插件签名私钥在**插件构建仓库** `Agent2Builder/agent2api-providers-releases`，主程序签名密钥在 `Agent2Builder/agent2api-releases`；两边凭据互不复用。
 
 ### 为什么这么分
 
@@ -349,6 +349,27 @@ gh run list --repo Agent2Builder/agent2api-releases --limit 4
 - **转正**（发 `3.1.0` 正式版）：按第 5 节在 `main` 上走，六处版本号去掉后缀。**beta 用户不会自动接回正式版**：开关开着的人只看预发布版（`pick_listed_release` 按「当前跑的是不是 beta 版」筛），转正的 `3.1.0` 对他们不算更新 —— 要留在 beta 频道的人等下一个 beta（`3.2.0-beta.1` 一出现就收得到）；想回正式版由用户自己关开关，关掉后只在**版本号高于他手上那个 beta** 的正式版发布时才收到更新（`3.1.0` > `3.1.0-beta.1`，但更早的 `3.0.9` 不会把他降级）。
 - **「打开了却没有反应」**：仓库里一个预发布 Release 都没有时，打开这个开关也只会看到正式版 —— 第一次 beta 发出去之后才有效果。
 
+## 6.5 独立 WASM 插件发版流程（Agent2Providers / Agent2WebProviders）
+
+独立 WASM 插件不再打进主程序安装包，也不再发布五平台原生压缩包；单包与批量构建统一在 `Agent2Builder/agent2api-providers-releases` 完成（改版本、写日志与推 tag 同样适用「先问人、后推送」两条红线）：
+
+0. **先扫描实际有改动的包并核对跨仓库依赖**：
+   - 运行 `node scripts/release-plugins.mjs`（或 `npm run release:plugins`）一次巡检 `plugin/Agent2Providers`、`plugin/Agent2WebProviders`、`plugin/Agent2TaskPlugins` 与 `plugin/Agent2LocalCollectors`：对比每个子包自上次发版 tag 以来的源码改动、共享模块依赖（`wasm/sdk`、`sdk`、`*-common`、`#[path = "..."]` 跨目录引用）以及是否声明了最新主程序才支持的新宿主能力。
+   - **只发有改动的包**：不要对未改动插件顺手打新包；多插件同轮发版时，每个单包提交与 `git tag` 各自写**只属于本插件**的「核心更新 / 其他更新」日志，不把无关插件内容混入。
+   - **先后依赖顺序（联动必看）**：
+     - 若本次网页插件用到 `Agent2Providers/wasm/sdk` 的新改动，**必须先提交并推送 `Agent2Providers` 的 `beta` 分支**，再推 `Agent2WebProviders` 的单包 tag（网页单包工作流默认按 `sdk_ref=beta` 检出上游 SDK）。
+     - 若某插件 `wasm.json` 依赖本次主程序新增宿主能力（如宿主机计算或新登录能力），需确认配套主程序版本同步发布，并在更新日志及用户提示中注明所需主程序版本下限。
+
+1. **单提供商 WASM 发版（`Agent2Providers` 与 `Agent2WebProviders` 均适用）**
+   - 用 `node scripts/release-plugins.mjs bump <id>=<目标版本|next-beta|patch> ...` 同步递增目标插件 `wasm/<id>/pack.json` 与 `wasm/<id>/Cargo.toml` 版本号（beta 测试包保留 `-beta.<n>` 后缀）；脚本会自动先跑不带 `--locked` 的 `cargo check --workspace --target wasm32-unknown-unknown` 刷新 `wasm/Cargo.lock`，再跑带 `--locked` 的检查对齐 CI。
+   - 逐个插件提交发布日志（`## 核心更新` / `## 其他更新`）并打轻量/附注标签 `wasm-<id>-v<version>`：触发各自 `.github/workflows/wasm-build.yml` 派发到构建仓库 `wasm-release.yml`；构建仓库核对 `provider_category`、编译 `wasm32-unknown-unknown`、打包并附加 `ed25519` 官方签名，建 Release `wasm-<id>-v<version>`，再通过 `PLUGIN_PUBLISH_SECRET` 上报 `oyl.agent2api.dev/api/ci/plugins` 刷新 `plugins/catalog.json` / `community/*.json`。
+   - **⚠️ 推送 tag 每批不得超过 3 个**：GitHub 同一次 `git push` 超过 3 个 tag 时会跳过 `on: push: tags:` 自动触发。多包发版请拆批推送，或用 `node scripts/release-plugins.mjs push-tags --yes` 自动按「先推分支、再每批最多 3 个 tag」顺序推送；若仍需手动补派发，可在对应源仓库运行 `gh workflow run wasm-build.yml -f provider=<id> -f version=<ver>`（注：手动触发要求 `wasm-build.yml` 已存在于该仓库的默认分支上 —— 目前 `Agent2Providers` 默认分支为 `main`、`Agent2WebProviders` 默认分支为 `beta`）。
+
+2. **全量 / 批量 WASM 发版（`Agent2Providers` / `Agent2WebProviders`）**
+   - 更新根目录 `pack.json`、`wasm/Cargo.toml`（及各自待发布子包）版本号并刷新 `wasm/Cargo.lock`；
+   - **先后顺序**：若要同时发 `Agent2WebProviders`，**必须先在 `Agent2Providers` 推好同版本 `v<version>` tag**，`Agent2WebProviders` 的 `.github/workflows/build.yml` 会校验上游 SDK `v<version>` tag 已存在；
+   - 推送 `v<version>` tag：派发至 `wasm-batch-release.yml`，产出批量汇总 Release（`v<version>` 或 `web-v<version>`）与逐包 Release（`wasm-<id>-v<version>`）并上报官网后台；若某阶段失败需要补推，可在插件构建仓库手动触发 `publish-wasm-artifacts.yml`（支持参数 `-f only=all|publish|website|mirror`）。
+
 ## 7. 验收清单
 
 以下 `gh` 命令都带 `--repo Agent2Builder/agent2api-releases` —— Release 与构建 run 都在构建仓库，不带这个参数会去查源码仓库然后什么都找不到（手动跑 gh 前先设代理，见第 8 节）。
@@ -373,7 +394,19 @@ gh run list --repo Agent2Builder/agent2api-releases --limit 4
 
 ### 8.1 secrets 放在哪（2026-10 起）
 
-**网关构建用到的 secret 都在构建仓库 `Agent2Builder/agent2api-releases`**，源码仓库一个都不需要（除了下面那个派发令牌）；插件签名私钥在插件 Release 仓库。
+本机 `gh` 同时登录多个账号时，**日常活动账号保持主账号 `aimod-cc` 即可**；操作其他组织仓库时临时取用对应账号令牌，不要来回改全局默认登录态（遇到仓库 404 先查是否用错了账号）：
+
+| 仓库 | 归属账号 / `gh auth token --user` | 常见动作 |
+|---|---|---|
+| `aimod-cc/Agent2API` | `aimod-cc` | 推主程序分支 / tag、查看源码仓库 CI、查看镜像 Release |
+| `ProvidersPlugin/Agent2Providers`、`Agent2WebProviders`、`Agent2TaskPlugins`、`Agent2LocalCollectors` | `aimodcc` | 推插件 `beta` / `main` / tag、手动触发单包构建工作流 |
+| `Agent2Builder/agent2api-releases`、`Agent2Builder/agent2api-providers-releases` | `Agent2Builder` | 查看构建 run、检查双边产物 Release、补跑 `publish-installers.yml` |
+
+推送插件标签或核对 CDN 目录时，直接使用 `node scripts/release-plugins.mjs push-tags --yes` / `verify` 会自动绑定对应账号凭据与 GitHub 代理。
+
+### 8.1 secrets 放在哪
+
+**构建、签名与官网上报用的 secret 分别放在对应构建仓库（主程序 `Agent2Builder/agent2api-releases` 与插件 `Agent2Builder/agent2api-providers-releases`）**，各源码仓库只需保留向对应构建仓库派发事件所需的令牌。
 
 | secret | 在哪 | 用途 | 缺了会怎样 |
 |---|---|---|---|

@@ -154,7 +154,10 @@ pub async fn get_routing_queue(
         .map(|value| value.trim())
         .filter(|value| !value.is_empty())
         .map(str::to_string);
-    ok_json(queue_json(&state, model))
+    match tokio::task::spawn_blocking(move || queue_json(&state, model)).await {
+        Ok(value) => ok_json(value),
+        Err(error) => errors::management_error(500, format!("读取候选队列失败: {error}")),
+    }
 }
 
 /// 候选队列的 JSON（`/api/routing/queue` 与工作台共用同一份实现）。

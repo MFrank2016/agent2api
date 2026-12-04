@@ -61,6 +61,8 @@ pub struct KeyScope {
     /// 指定账号（含「必须带账号」标记）：路由范围只在账号级生效时用
     /// 上游用量限制（`None` = 不限制）；与配额规则并存，判定见 `restricts_usage`
     usage_limit: Option<KeyUsageLimit>,
+    /// 最大并发请求数限制（`None` = 不限制）
+    max_concurrent: Option<u32>,
     account_id: Option<String>,
     require_account: bool,
 }
@@ -74,6 +76,7 @@ impl KeyScope {
             key_id: entry.id.clone(),
             key_name: entry.name.clone(),
             usage_limit: entry.usage_limit.clone().filter(KeyUsageLimit::is_active),
+            max_concurrent: entry.max_concurrent.filter(|v| *v > 0),
             account_id: None,
             require_account: false,
         }
@@ -99,6 +102,7 @@ impl KeyScope {
             key_id: String::new(),
             key_name: String::new(),
             usage_limit: None,
+            max_concurrent: None,
             account_id: None,
             require_account: false,
         }
@@ -123,6 +127,7 @@ impl KeyScope {
         scope.key_id = self.key_id.clone();
         scope.key_name = self.key_name.clone();
         scope.usage_limit = self.usage_limit.clone();
+        scope.max_concurrent = self.max_concurrent;
         Some(scope)
     }
 
@@ -165,14 +170,26 @@ impl KeyScope {
         self.usage_limit.as_ref().is_some_and(KeyUsageLimit::is_active)
     }
 
+    /// 是否设置了并发上限
+    pub fn restricts_concurrency(&self) -> bool {
+        self.max_concurrent.is_some_and(|v| v > 0)
+    }
+
     /// 是否为受限 Key（任一维度受限，均不允许用于无管理员会话的管理面访问）
     pub fn is_restricted(&self) -> bool {
-        self.restricts_providers() || self.restricts_models() || self.restricts_usage()
+        self.restricts_providers()
+            || self.restricts_models()
+            || self.restricts_usage()
+            || self.restricts_concurrency()
     }
 
 
     pub fn usage_limit(&self) -> Option<&KeyUsageLimit> {
         self.usage_limit.as_ref().filter(|limit| limit.is_active())
+    }
+
+    pub fn max_concurrent(&self) -> Option<u32> {
+        self.max_concurrent.filter(|v| *v > 0)
     }
 
     /// 允许请求 `model`（**对外模型名**，含映射 alias）？

@@ -117,9 +117,19 @@ pub const PROTOCOL_CHAT_COMPLETIONS: &str = "chat_completions";
 pub const PROTOCOL_RESPONSES: &str = "responses";
 /// 协议枚举：Anthropic Messages
 pub const PROTOCOL_ANTHROPIC: &str = "anthropic";
+/// 协议枚举：OpenAI Embeddings
+pub const PROTOCOL_EMBEDDINGS: &str = "embeddings";
+/// 协议枚举：Rerank（Cohere / Jina / SiliconFlow /v1/rerank）
+pub const PROTOCOL_RERANK: &str = "rerank";
 
 /// 全部合法协议（校验用；顺序即错误文案与前端下拉的顺序）
-pub const PROTOCOLS: &[&str] = &[PROTOCOL_CHAT_COMPLETIONS, PROTOCOL_RESPONSES, PROTOCOL_ANTHROPIC];
+pub const PROTOCOLS: &[&str] = &[
+    PROTOCOL_CHAT_COMPLETIONS,
+    PROTOCOL_RESPONSES,
+    PROTOCOL_ANTHROPIC,
+    PROTOCOL_EMBEDDINGS,
+    PROTOCOL_RERANK,
+];
 
 /// 展示名长度上限（字符数；1~64 是契约）
 const MAX_NAME_CHARS: usize = 64;
@@ -297,6 +307,7 @@ fn item_of(object: &Map<String, Value>) -> Value {
         "headers": headers_of(object.get("headers")),
         "anthropicToolType": tool_type_of(object.get("anthropicToolType")),
         "clientEmulation": client_emulation,
+        "stripAssistantReasoning": object.get("stripAssistantReasoning").and_then(Value::as_bool).unwrap_or(false),
         // 余额查询方案：**读侧也会按 baseUrl 兜底识别**（存量记录没有这个键，
         // 见 BALANCE_SCHEMES 的说明），所以这里给的不是原始值而是归一结果
         "balanceScheme": balance_scheme_of_record(object),
@@ -785,6 +796,7 @@ fn record_draft(object: &Map<String, Value>) -> Result<Value, String> {
         "headers",
         "anthropicToolType",
         "clientEmulation",
+        "stripAssistantReasoning",
     ] {
         if let Some(value) = provided(object, key) {
             quirks.insert(key.to_string(), value.clone());
@@ -814,6 +826,7 @@ fn record_draft(object: &Map<String, Value>) -> Result<Value, String> {
         "headers": validate_headers(quirks.get("headers"))?,
         "anthropicToolType": validate_tool_type(quirks.get("anthropicToolType"))?,
         "clientEmulation": validate_client_emulation(quirks.get("clientEmulation"))?,
+        "stripAssistantReasoning": validate_strip_assistant_reasoning(quirks.get("stripAssistantReasoning"))?,
         // 余额查询方案（预置卡片提交，见 BALANCE_SCHEMES 的说明）
         "balanceScheme": validate_balance_scheme(balance_value.as_ref())?,
     });
@@ -821,7 +834,7 @@ fn record_draft(object: &Map<String, Value>) -> Result<Value, String> {
     Ok(item)
 }
 
-/// 针对已知多协议混合提供商（如 OpenCode Go），按模型 ID 推导默认推荐协议。
+/// 针对已知多协议混合提供商（如 OpenCode Go）及嵌入模型命名，按模型 ID 推导默认推荐协议。
 pub fn infer_preset_model_protocol(provider: &Value, model_id: &str) -> Option<&'static str> {
     let is_opencode_go = provider
         .get("presetKey")
@@ -831,23 +844,34 @@ pub fn infer_preset_model_protocol(provider: &Value, model_id: &str) -> Option<&
             .get("baseUrl")
             .and_then(Value::as_str)
             .is_some_and(is_opencode_go_endpoint);
-    if !is_opencode_go {
-        return None;
+    if is_opencode_go {
+        let trimmed = model_id.trim();
+        let bare = trimmed.rsplit('/').next().unwrap_or(trimmed).to_ascii_lowercase();
+        if bare.starts_with("claude") {
+            return Some(PROTOCOL_ANTHROPIC);
+        } else if bare.starts_with("gpt-")
+            || bare.starts_with("o1")
+            || bare.starts_with("o3")
+            || bare.starts_with("o4")
+            || bare.starts_with("codex")
+        {
+            return Some(PROTOCOL_RESPONSES);
+        }
     }
-    let trimmed = model_id.trim();
-    let bare = trimmed.rsplit('/').next().unwrap_or(trimmed).to_ascii_lowercase();
-    if bare.starts_with("claude") {
-        Some(PROTOCOL_ANTHROPIC)
-    } else if bare.starts_with("gpt-")
-        || bare.starts_with("o1")
-        || bare.starts_with("o3")
-        || bare.starts_with("o4")
-        || bare.starts_with("codex")
-    {
-        Some(PROTOCOL_RESPONSES)
-    } else {
-        None
+    let default_protocol = provider
+        .get("protocol")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or(PROTOCOL_CHAT_COMPLETIONS);
+    if default_protocol != PROTOCOL_ANTHROPIC {
+        if crate::server::core::providers::rerank::looks_like_rerank_model(model_id) {
+            return Some(PROTOCOL_RERANK);
+        }
+        if crate::server::core::providers::embeddings::looks_like_embedding_model(model_id) {
+            return Some(PROTOCOL_EMBEDDINGS);
+        }
     }
+    None
 }
 
 /// 解析某个自定义提供商在指定请求模型下的**实际生效协议**：
@@ -980,6 +1004,9 @@ pub fn update(id: &str, payload: &Value) -> Result<Value, String> {
             "clientEmulation".to_string(),
             Value::String(validate_client_emulation(Some(value))?),
         );
+    }
+    if let Some(value) = object.get("stripAssistantReasoning") {
+        merged.insert("stripAssistantReasoning".to_string(), Value::Bool(validate_strip_assistant_reasoning(Some(value))?));
     }
     // 余额查询方案：与上面同一 patch 语义（带键才动）。编辑弹窗不发它 ——
     // 方案是「这一家是谁」的派生事实，用户改协议 / 改名不该顺手把它改掉；
@@ -1707,6 +1734,10 @@ fn validate_tool_type(value: Option<&Value>) -> Result<String, String> {
     Err("anthropicToolType 只支持 \"custom\"（留空表示不补 type）".to_string())
 }
 
+fn validate_strip_assistant_reasoning(value: Option<&Value>) -> Result<bool, String> {
+    value.map(|value| value.as_bool().ok_or_else(|| "stripAssistantReasoning 必须是布尔值".to_string())).unwrap_or(Ok(false))
+}
+
 /// 客户端形态伪装：空 = 不伪装；`opencode` = 按 OpenCode 官方 CLI 的形状补齐
 /// 请求（见 `providers::custom::emulation`）。其余值一律拒绝 —— 与
 /// `validate_tool_type` 同一理由：它是请求体修正的开关，拼错等于静默改变
@@ -1946,5 +1977,21 @@ mod tests {
             "claude-code-20250219,interleaved-thinking-2025-05-14"
         );
         assert_eq!(record["balanceScheme"], BALANCE_SCHEME_ZHIPU_ZAI);
+    }
+}
+
+mod reasoning_compat_tests {
+    use super::*;
+
+    #[test]
+    fn reasoning_compat_option_defaults_off_and_requires_boolean() {
+        assert!(!validate_strip_assistant_reasoning(None).unwrap());
+        assert!(validate_strip_assistant_reasoning(Some(&json!(true))).unwrap());
+        assert!(!validate_strip_assistant_reasoning(Some(&json!(false))).unwrap());
+        for value in [json!("true"), json!(1), Value::Null] {
+            assert!(validate_strip_assistant_reasoning(Some(&value)).is_err());
+        }
+        assert_eq!(item_of(&Map::new())["stripAssistantReasoning"], false);
+        assert_eq!(item_of(json!({"stripAssistantReasoning":true}).as_object().unwrap())["stripAssistantReasoning"], true);
     }
 }

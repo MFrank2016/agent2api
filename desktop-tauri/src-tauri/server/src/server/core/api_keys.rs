@@ -99,6 +99,8 @@ const LEGACY_ID: &str = "legacy";
 const LEGACY_NAME: &str = "默认 Key";
 /// 与旧版一致的最小长度
 pub const MIN_KEY_LENGTH: usize = 8;
+/// 单把网关 Key 允许配置的最大并发上限（0 或 null = 不限制）
+pub const MAX_KEY_CONCURRENT: u32 = 10_000;
 
 /// 配额重置方式。
 ///
@@ -239,6 +241,8 @@ pub struct ApiKeyEntry {
     pub quota_rules: Vec<KeyQuotaRule>,
     /// 上游用量限制（Token / 请求数，日/周/月/累计）；与上面三条配额并存，`None` = 不限制
     pub usage_limit: Option<KeyUsageLimit>,
+    /// 同一时刻最多允许多少个请求并发执行；`None` = 不限制
+    pub max_concurrent: Option<u32>,
     /// 这条记录的 `key` **解不开**（密钥文件被删/被换），处于降级态。
     ///
     /// 为 true 时 `key` 里放的是**原样的密文信封**（不是明文）：
@@ -372,6 +376,16 @@ fn quota_rules_value(rules: &[KeyQuotaRule]) -> Value {
     )
 }
 
+/// 读侧容错解析 `maxConcurrent`：缺失 / null / 非正整数 / 超界均视为不限制（`None`）。
+fn parse_max_concurrent_tolerant(value: Option<&Value>) -> Option<u32> {
+    let n = value?.as_u64()?;
+    if (1..=u64::from(MAX_KEY_CONCURRENT)).contains(&n) {
+        Some(n as u32)
+    } else {
+        None
+    }
+}
+
 /// 「有一把网关 Key 解不开」的**进程级一次性**告警。
 ///
 /// ── 为什么必须限流成一条 ────────────────────────────────────
@@ -479,6 +493,7 @@ impl ApiKeyEntry {
             // 规则列表：旧记录没有这个键 → 空 → 读侧回落到上面那条旧配额
             quota_rules: quota_rules_from(value.get("quotaRules")),
             usage_limit: KeyUsageLimit::from_value(value.get("usageLimit")),
+            max_concurrent: parse_max_concurrent_tolerant(value.get("maxConcurrent")),
             key_unreadable,
         })
     }
@@ -520,6 +535,7 @@ impl ApiKeyEntry {
             // 恒写：规则为空也要显式是 []（旧字段回落见 `quota_rules_from`）
             "quotaRules": quota_rules_value(&self.quota_rules),
             "usageLimit": self.usage_limit.as_ref().map(KeyUsageLimit::to_value).unwrap_or(Value::Null),
+            "maxConcurrent": self.max_concurrent,
         }))
     }
 
@@ -545,6 +561,7 @@ impl ApiKeyEntry {
             "quotaReset": self.quota_reset.to_json(),
             "quotaRules": quota_rules_value(&self.quota_rules),
             "usageLimit": self.usage_limit.as_ref().map(KeyUsageLimit::to_value).unwrap_or(Value::Null),
+            "maxConcurrent": self.max_concurrent,
         })
     }
 }
@@ -654,6 +671,7 @@ fn legacy_entry_from_str(stored: &str) -> Option<ApiKeyEntry> {
         quota_reset: QuotaReset::Daily,
         quota_rules: Vec::new(),
         usage_limit: None,
+        max_concurrent: None,
         key_unreadable,
     })
 }
@@ -902,6 +920,7 @@ pub fn add(
     allowed_models: Vec<String>,
     quota: QuotaSpec,
     usage_limit: Option<KeyUsageLimit>,
+    max_concurrent: Option<u32>,
 ) -> Result<ApiKeyEntry, String> {
     let mut entries = list();
     let key = match key.map(str::trim).filter(|k| !k.is_empty()) {
@@ -931,6 +950,7 @@ pub fn add(
         // 规则条数的上限由写侧（`keys_api`）挡 400；这里是最后一道截断
         quota_rules: quota.rules.into_iter().take(MAX_QUOTA_RULES).collect(),
         usage_limit: usage_limit.filter(KeyUsageLimit::is_active),
+        max_concurrent: max_concurrent.filter(|v| *v > 0 && *v <= MAX_KEY_CONCURRENT),
         // 刚生成的 Key 当然是明文可读的，与降级态无关
         key_unreadable: false,
     };
@@ -941,7 +961,7 @@ pub fn add(
     Ok(entry)
 }
 
-/// 改名 / 启停 / 改白名单 / 改配额（`None` = 该项不动，与原来的两字段语义一致）。
+/// 改名 / 启停 / 改白名单 / 改配额 / 改用量限制 / 改并发上限（`None` = 该项不动，与原来的两字段语义一致）。
 ///
 /// ── 白名单为什么用 `Option<Vec<String>>` 而不是 `Vec<String>` ──────
 /// `PATCH /api/keys/{id}` 是部分更新：旧版前端只发 `{name}` / `{enabled}`，
@@ -960,6 +980,7 @@ pub fn update(
     allowed_models: Option<Vec<String>>,
     quota: QuotaPatch,
     usage_limit: Option<Option<KeyUsageLimit>>,
+    max_concurrent: Option<Option<u32>>,
 ) -> Result<ApiKeyEntry, String> {
     let mut entries = list();
     let Some(entry) = entries.iter_mut().find(|entry| entry.id == id) else {
@@ -989,6 +1010,9 @@ pub fn update(
     }
     if let Some(limit) = usage_limit {
         entry.usage_limit = limit.filter(KeyUsageLimit::is_active);
+    }
+    if let Some(limit) = max_concurrent {
+        entry.max_concurrent = limit.filter(|v| *v > 0 && *v <= MAX_KEY_CONCURRENT);
     }
     let updated = entry.clone();
     save(&entries)?;

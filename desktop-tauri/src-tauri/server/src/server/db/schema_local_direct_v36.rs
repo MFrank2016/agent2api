@@ -57,7 +57,10 @@ fn merge_provider_stats_json(raw: &str) -> Option<String> {
     if ag_idx.is_none() {
         let first = ld_indices.remove(0);
         if let Some(obj) = items[first].as_object_mut() {
-            obj.insert("provider".to_string(), Value::String("antigravity".to_string()));
+            obj.insert(
+                "provider".to_string(),
+                Value::String("antigravity".to_string()),
+            );
         }
         ag_idx = Some(first);
     }
@@ -127,7 +130,8 @@ pub(super) fn migrate_local_direct_antigravity(conn: &Connection) -> rusqlite::R
         } else {
             account_id
         };
-        let next_account_name = if account_name.trim().is_empty() || account_name == "本机直连" {
+        let next_account_name = if account_name.trim().is_empty() || account_name == "本机直连"
+        {
             fallback_label_for_kind(&root_kind).to_string()
         } else {
             account_name
@@ -172,7 +176,8 @@ pub(super) fn migrate_local_direct_antigravity(conn: &Connection) -> rusqlite::R
     drop(daily_stmt);
 
     if !daily_updates.is_empty() {
-        let mut upd = conn.prepare("UPDATE request_daily SET provider_stats = ?1 WHERE date = ?2")?;
+        let mut upd =
+            conn.prepare("UPDATE request_daily SET provider_stats = ?1 WHERE date = ?2")?;
         for (date, merged) in daily_updates {
             upd.execute(params![merged, date])?;
         }

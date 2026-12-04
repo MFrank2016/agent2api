@@ -8,7 +8,7 @@ import type { HostState, PackSummary, PluginOperation, PluginUpdate, PluginsPayl
 import { t } from '../i18n'
 import type { ScriptPluginsController } from '../../../ui-shared/plugins-scripts-controller'
 import { PluginStreamFooter, type PluginStreamState } from '../../../ui-shared/plugins-stream-footer'
-import { PLUGIN_GRID_CLASS, type PluginViewMode } from '../../../ui-shared/plugins-store'
+import { PLUGIN_GRID_CLASS, type PluginViewMode, type ThirdPartyPrepareInput } from '../../../ui-shared/plugins-store'
 import { PluginPageToolbar, type PluginSortKey } from './plugins-toolbar'
 import { pluginRailSubtitle, pluginRailTitle, type PluginRailKey } from './plugins-rail'
 import type { PluginBatchItem } from '../../../ui-shared/plugins-batch-items'
@@ -88,7 +88,6 @@ export function PluginsGalleryPane({
   topBanner,
   operationById,
   updatesById,
-  taskImportRequest,
   taskCreateRequest,
   listRef,
   resolveIcon,
@@ -109,16 +108,13 @@ export function PluginsGalleryPane({
   onConfirmBatch,
   onUpdateAll,
   onExitBatch,
-  onTaskImport,
   onTaskCreate,
-  onFileInstall,
-  onGithubInstall,
+  onOpenInstall,
   onOpenMissing,
   onRefreshStore,
   onForceLoad,
   onCheck,
   onOpenSettings,
-  onOpenScript,
   onOpenDiagnostics,
   onEnablePack,
   onPackSettings,
@@ -127,6 +123,7 @@ export function PluginsGalleryPane({
   onOpenStoreDetails,
   onShowStoreNotes,
   onTaskNotify,
+  onPrepareThirdParty,
   onOpenScheduledPage,
   onScrollToTop,
 }: {
@@ -179,7 +176,6 @@ export function PluginsGalleryPane({
   topBanner: PluginErrorBannerState | null
   operationById: Map<string, PluginOperation>
   updatesById: Map<string, PluginUpdate>
-  taskImportRequest: number
   taskCreateRequest: number
   listRef: React.RefObject<HTMLDivElement | null>
   resolveIcon: (path: string) => string
@@ -200,16 +196,13 @@ export function PluginsGalleryPane({
   onConfirmBatch: (action: 'install' | 'update' | 'uninstall' | 'enable' | 'disable') => void
   onUpdateAll: () => void
   onExitBatch: () => void
-  onTaskImport: () => void
   onTaskCreate: () => void
-  onFileInstall: () => void
-  onGithubInstall: () => void
+  onOpenInstall: () => void
   onOpenMissing: () => void
   onRefreshStore: () => void
   onForceLoad: () => Promise<void>
   onCheck: () => void
   onOpenSettings: () => void
-  onOpenScript: () => void
   onOpenDiagnostics: () => void
   onEnablePack: (id: string, enabled: boolean) => void
   onPackSettings: (id: string) => void
@@ -218,6 +211,7 @@ export function PluginsGalleryPane({
   onOpenStoreDetails: (item: StorePlugin) => void
   onShowStoreNotes: (item: StorePlugin) => void
   onTaskNotify: (message: string, kind?: 'ok' | 'err') => void
+  onPrepareThirdParty: (input: ThirdPartyPrepareInput) => void
   onOpenScheduledPage: (pluginId?: string) => void
   onScrollToTop: () => void
 }) {
@@ -312,8 +306,6 @@ export function PluginsGalleryPane({
           selecting={selecting}
           locked={locked}
           checking={busy === 'check' || catalog?.checking === true}
-          scriptsAvailable={Boolean(scripts)}
-          scriptActive={scripts?.operation.active === true}
           scheduledMode={isScheduledRail}
           collectorMode={isCollectorRail}
           showProviderTools={showProvidersSection}
@@ -324,15 +316,12 @@ export function PluginsGalleryPane({
           onViewMode={onViewMode}
           onSelect={onToggleSelectMode}
           onUpdateAll={onUpdateAll}
-          onTaskImport={onTaskImport}
           onTaskCreate={onTaskCreate}
-          onFile={onFileInstall}
-          onGithubInstall={onGithubInstall}
+          onInstall={onOpenInstall}
           onMissing={onOpenMissing}
           onRefresh={onRefreshStore}
           onCheck={onCheck}
           onSettings={onOpenSettings}
-          onScript={onOpenScript}
           onDiagnostics={onOpenDiagnostics}
         />
         {topBanner ? <PluginErrorBanner {...topBanner} t={t} /> : null}
@@ -539,8 +528,9 @@ export function PluginsGalleryPane({
           hideEmpty={isGroupedOverview}
           sectionHeader={isGroupedOverview ? <GroupHeading title={t('定时任务')} count={matchingTasksCount} /> : undefined}
           scrollRef={listRef}
-          importRequest={taskImportRequest}
           createRequest={taskCreateRequest}
+          onInstallPlugin={onOpenInstall}
+          onPrepareThirdParty={onPrepareThirdParty}
           t={t}
           notify={onTaskNotify}
           onOpenScheduledPage={onOpenScheduledPage}
@@ -562,7 +552,8 @@ export function PluginsGalleryPane({
               await collectorData.refresh()
               void window.wbAgentPanel?.refreshLocalDirect?.()
             }}
-            onFileInstall={onFileInstall}
+            onFileInstall={onOpenInstall}
+            onPrepareThirdParty={onPrepareThirdParty}
             onOpenLocalDirect={() => {
               bridge().wbApp?.showPage?.('agent')
               window.wbAgentPanel?.openLocalDirect?.()

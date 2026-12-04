@@ -812,6 +812,7 @@
   "最先返回有效首字，立即锁定输出并交付给客户端。": "Primeira a retornar conteúdo válido; travada e enviada ao cliente.",
   "最多再换号(个)": "Máximo de trocas de conta",
   "最多再换账号": "Máximo de trocas de conta",
+  "最大并发": "Concorrência máxima",
   "最大并发窗口，消耗较高": "Janela paralela máxima, maior consumo",
   "最大补位次数": "Máximo de reposições",
   "最少连接": "Menos conexões",

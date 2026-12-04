@@ -812,6 +812,7 @@
   "最先返回有效首字，立即锁定输出并交付给客户端。": "First to deliver valid content; locked in and streamed to client.",
   "最多再换号(个)": "Maximum account switches",
   "最多再换账号": "Maximum account switches",
+  "最大并发": "Maximum concurrency",
   "最大并发窗口，消耗较高": "Maximum parallel window, higher quota cost",
   "最大补位次数": "Maximum refill attempts",
   "最少连接": "Least connections",

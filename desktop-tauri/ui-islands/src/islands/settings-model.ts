@@ -1,3 +1,4 @@
+import { hasServerSettings } from "./desktop-connection";
 /**
  * Agent2API · 设置页的**模型层**（桥类型 / 字段表 / 纯函数 / 页面文案）。
  *
@@ -587,6 +588,9 @@ export async function openExternal(url: string): Promise<void> {
  * 改名会让两者当场失配 —— 用户看到的只是标签，id 是内部契约。
  */
 export const CATEGORIES = [
+  ...(hasServerSettings()
+    ? [{ id: "server", label: t("服务器"), icon: "globe" }]
+    : []),
   { id: "account", label: t("账户"), icon: "accounts" },
   { id: "notifications", label: t("通知"), icon: "bell" },
   { id: "general", label: t("通用"), icon: "sliders" },
@@ -606,7 +610,9 @@ export const CATEGORIES = [
   // 是同一件事的两端：出问题了先来这儿截图，再去那儿提 issue。
   // `system` 是新的内部 id，不与任何既有分类 / localStorage 取值冲突。
   { id: "system", label: t("版本信息"), icon: "info" },
-  { id: "about", label: t("更新"), icon: "download" },
+  ...(!window.wbServerConnection
+    ? [{ id: "about", label: t("更新"), icon: "download" }]
+    : []),
 ] as const;
 
 /**
@@ -1222,12 +1228,8 @@ export const STATES = {
   debugOn: t("正在保存上游原始报文："),
   debugOff: t("未开启，转发时不保存任何原始报文。"),
   sanitizeUnavailable: t("未能读取关键词替换设置，请稍后重试"),
-  sanitizeOn: t(
-    "正在按词表处理出站请求：替换或删除指定的文本与表头。",
-  ),
-  sanitizeOff: t(
-    "未开启，请求文本与特征表头会原样发往上游。",
-  ),
+  sanitizeOn: t("正在按词表处理出站请求：替换或删除指定的文本与表头。"),
+  sanitizeOff: t("未开启，请求文本与特征表头会原样发往上游。"),
   thinkStripUnavailable: t("未能读取思考标签剥离设置，请稍后重试"),
   thinkStripOn: t("正在剥离响应开头的思考标签：下发正文不再与上游逐字一致。"),
   thinkStripOff: t("未开启，下发正文与上游逐字一致。"),

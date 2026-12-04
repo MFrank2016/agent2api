@@ -80,6 +80,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use serde_json::Value;
 
+use crate::server::core::protocol::MAX_LINE_BYTES;
 use crate::server::logging;
 
 use crate::server::core::middleware::think_tags::LeadingThinkFilter;
@@ -324,6 +325,8 @@ pub struct ReasoningCoalescer {
     /// 内容损坏。这里按字节缓冲、只在完整行上解码，行为上更正确；
     /// 对「正常分片」的输出与 Node 完全一致。
     tail: Vec<u8>,
+    /// 滞留的半行已超过单行上限（见 [`Self::overflowed`]）
+    overflowed: bool,
     /// usage 旁路槽（可选）：见 `report_usage` 与 `usage.rs` 的模块说明。
     /// 放在这里是因为**本状态机就是 SSE 逐行解析的唯一入口** —— 上游每个
     /// `data:` 帧都会经过 `handle_line`，顺手读一眼 `usage` 不需要再插一层
@@ -355,6 +358,7 @@ impl ReasoningCoalescer {
             acc: String::new(),
             meta: FrameMeta::default(),
             tail: Vec::new(),
+            overflowed: false,
             telemetry: None,
             rewrite: None,
             strip_newline_chunks: false,
@@ -366,7 +370,10 @@ impl ReasoningCoalescer {
 
     /// 带 usage 旁路槽的合并器（流式转发用；`new()` 保留给无统计需求的调用点）
     pub fn with_telemetry(telemetry: Arc<RequestTelemetry>) -> Self {
-        Self { telemetry: Some(telemetry), ..Self::new() }
+        Self {
+            telemetry: Some(telemetry),
+            ..Self::new()
+        }
     }
 
     /// 装上帧改写策略（model 名回写 + 保活换行的丢弃；见模块头）。
@@ -390,6 +397,10 @@ impl ReasoningCoalescer {
     /// 吃一段上游字节，吐出要下发给客户端的帧（0..n 个）
     pub fn push(&mut self, chunk: &[u8]) -> Vec<Frame> {
         let mut out: Vec<Frame> = Vec::new();
+        // 已超限的流不再缓冲任何字节（见下面超限处的说明）
+        if self.overflowed {
+            return out;
+        }
         self.tail.extend_from_slice(chunk);
         // 逐行消费：只处理到最后一个 '\n' 为止，剩下的（半行）留在 tail 里
         let mut start = 0usize;
@@ -400,7 +411,24 @@ impl ReasoningCoalescer {
             start = end + 1;
         }
         self.tail.drain(..start);
+        // 滞留的半行超过上限：上游一直不发换行，再收下去内存就没有上界。丢弃这一截并
+        // 判定这条流失败 —— 既不整行透传、也不截断后继续解析。判据放在消费完整行
+        // **之后**：一个分片里可以有很多条完整的短行，只有剩下没见到换行的那一截才
+        // 占着内存。与非流式聚合器同一口径（断流收尾由 `ForwardStream` 做）。
+        if self.tail.len() > MAX_LINE_BYTES {
+            self.tail = Vec::new();
+            self.overflowed = true;
+        }
         out
+    }
+
+    /// 滞留的半行是否已超过单行上限。
+    ///
+    /// 置位后 [`Self::push`] 不再产出任何帧（后续字节不再缓冲）。转发流据此断流收尾
+    /// （错误帧 + `[DONE]`），不要按「流正常结束」收尾 —— 那会把一次已知的截断报成
+    /// 成功的补全。
+    pub fn overflowed(&self) -> bool {
+        self.overflowed
     }
 
     /// 流结束：冲刷累积的 reasoning。
@@ -530,7 +558,11 @@ impl ReasoningCoalescer {
         // 客户端因此永远等不到 stop reason（Qoder 直接判 incomplete_stream
         // 且因「已吐过 tool_call 参数」拒绝重试）：见 `carries_terminal_signal`。
         // `coalesce_reasoning` 关掉时（插件流式路径）reasoning 帧原样透传。
-        if self.coalesce_reasoning && reasoning.is_some() && !other_delta && !carries_terminal_signal(&chunk) {
+        if self.coalesce_reasoning
+            && reasoning.is_some()
+            && !other_delta
+            && !carries_terminal_signal(&chunk)
+        {
             if let Some(text) = reasoning {
                 self.acc.push_str(&text);
             }
@@ -689,7 +721,8 @@ impl ReasoningCoalescer {
             _ => Value::String(String::new()),
         };
         // 逐个值做 JSON 编码（字符串会带引号并转义，数字/布尔/null 原样）
-        let encode = |value: &Value| serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
+        let encode =
+            |value: &Value| serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
         let text = format!(
             r#"{{"id":{},"object":"chat.completion.chunk","created":{},"model":{},"choices":[{{"index":0,"delta":{{"{}":{}}},"finish_reason":null}}]}}"#,
             encode(&id),
@@ -755,7 +788,10 @@ mod tests {
     use serde_json::json;
 
     fn raw(value: Value) -> String {
-        format!("data: {}\n\n", serde_json::to_string(&value).expect("测试里的帧必须是合法 JSON"))
+        format!(
+            "data: {}\n\n",
+            serde_json::to_string(&value).expect("测试里的帧必须是合法 JSON")
+        )
     }
 
     /// 上游（WorkBuddy）形态的一帧：带 usage:null 与 finish_reason 两个尾巴字段，
@@ -794,7 +830,10 @@ mod tests {
         let out = feed(&mut off, &keepalive);
         // 关着时是逐字节透传：整帧原样出去
         assert_eq!(out, keepalive, "关着时帧的字节必须一模一样");
-        assert!(out.contains("\"content\":\"\\n\""), "关着时不能动这一帧: {out}");
+        assert!(
+            out.contains("\"content\":\"\\n\""),
+            "关着时不能动这一帧: {out}"
+        );
     }
 
     #[test]
@@ -829,13 +868,19 @@ mod tests {
         let mut on = coalescer(true);
         let mut out = feed(&mut on, &reasoning);
         out.push_str(&feed(&mut on, &keepalive));
-        assert!(out.is_empty(), "纯噪声帧既不该下发，也不该把攒了一半的思考结掉: {out}");
+        assert!(
+            out.is_empty(),
+            "纯噪声帧既不该下发，也不该把攒了一半的思考结掉: {out}"
+        );
         // 关掉时它是普通的「非 reasoning 事件」，照旧会冲刷 —— 这条对照证明
         // 开启丢弃确实改变了这一帧的处理路径，而不是一直如此
         let mut off = coalescer(false);
         let mut out_off = feed(&mut off, &reasoning);
         out_off.push_str(&feed(&mut off, &keepalive));
-        assert!(out_off.contains("reasoning_content"), "关着时应先冲刷思考帧: {out_off}");
+        assert!(
+            out_off.contains("reasoning_content"),
+            "关着时应先冲刷思考帧: {out_off}"
+        );
     }
 
     #[test]
@@ -924,16 +969,32 @@ mod tests {
 
     #[test]
     fn the_predicate_requires_every_signal_to_be_empty() {
-        assert!(is_newline_keepalive(&json!({"choices": [{"delta": {"content": "\n"}}]})));
-        assert!(!is_newline_keepalive(&json!({"choices": [{"delta": {"content": "\n "}}]})));
-        assert!(!is_newline_keepalive(&json!({"choices": [{"delta": {"content": ""}}]})));
-        assert!(!is_newline_keepalive(&json!({"choices": [{"delta": {"content": 7}}]})));
+        assert!(is_newline_keepalive(
+            &json!({"choices": [{"delta": {"content": "\n"}}]})
+        ));
+        assert!(!is_newline_keepalive(
+            &json!({"choices": [{"delta": {"content": "\n "}}]})
+        ));
+        assert!(!is_newline_keepalive(
+            &json!({"choices": [{"delta": {"content": ""}}]})
+        ));
+        assert!(!is_newline_keepalive(
+            &json!({"choices": [{"delta": {"content": 7}}]})
+        ));
         assert!(!is_newline_keepalive(&json!({"choices": [{"delta": {}}]})));
         assert!(!is_newline_keepalive(&json!({"choices": []})));
-        assert!(!is_newline_keepalive(&json!({"choices": [{"delta": {"content": "\n"}, "finish_reason": "length"}]})));
-        assert!(!is_newline_keepalive(&json!({"choices": [{"delta": {"content": "\n", "reasoning_content": "x"}}]})));
-        assert!(!is_newline_keepalive(&json!({"choices": [{"delta": {"content": "\n", "tool_calls": [{"index": 0}]}}]})));
-        assert!(!is_newline_keepalive(&json!({"choices": [{"delta": {"content": "\n", "function_call": {"name": "x"}}}]})));
+        assert!(!is_newline_keepalive(
+            &json!({"choices": [{"delta": {"content": "\n"}, "finish_reason": "length"}]})
+        ));
+        assert!(!is_newline_keepalive(
+            &json!({"choices": [{"delta": {"content": "\n", "reasoning_content": "x"}}]})
+        ));
+        assert!(!is_newline_keepalive(
+            &json!({"choices": [{"delta": {"content": "\n", "tool_calls": [{"index": 0}]}}]})
+        ));
+        assert!(!is_newline_keepalive(
+            &json!({"choices": [{"delta": {"content": "\n", "function_call": {"name": "x"}}}]})
+        ));
         assert!(!is_newline_keepalive(&Value::Null));
         assert!(!is_newline_keepalive(&json!("")));
     }
@@ -948,7 +1009,9 @@ mod tests {
     ///   - 两位都真 ⇒ 丢。
     #[test]
     fn the_strip_needs_both_the_capability_bit_and_the_switch() {
-        let rewrite = Some(ModelRewrite { requested: "m".to_string() });
+        let rewrite = Some(ModelRewrite {
+            requested: "m".to_string(),
+        });
         assert!(
             !FramePolicy::assembled(rewrite.clone(), false, true, false).strip_newline_chunks,
             "开关不能替一家没声明能力位的提供商开始丢帧"
@@ -960,7 +1023,10 @@ mod tests {
         assert!(FramePolicy::assembled(rewrite.clone(), true, true, false).strip_newline_chunks);
         // 开关只管丢弃那一项，model 回写不受它影响（两者是两回事）
         let policy = FramePolicy::assembled(rewrite, true, false, false);
-        assert_eq!(policy.rewrite.map(|value| value.requested).as_deref(), Some("m"));
+        assert_eq!(
+            policy.rewrite.map(|value| value.requested).as_deref(),
+            Some("m")
+        );
     }
 
     /// 端到端一条：**能力位开着、开关关着**时，那条生产脏流要逐字节原样出去。
@@ -1024,7 +1090,10 @@ mod tests {
             out.contains("\"finish_reason\":\"tool_calls\""),
             "收尾帧不许被累积分支吃掉: {out}"
         );
-        assert!(out.contains("\"usage\":{"), "usage 与终止信息同帧，一起丢了就没处补: {out}");
+        assert!(
+            out.contains("\"usage\":{"),
+            "usage 与终止信息同帧，一起丢了就没处补: {out}"
+        );
         assert!(out.contains("data: [DONE]"), "[DONE] 照常透传");
 
         // 对照：这一帧是**逐字节原样**出去的，没有被改写成"合成的一帧"
@@ -1061,11 +1130,15 @@ mod tests {
             "choices": [{"delta": {"content": ""}, "finish_reason": ""}],
         })));
         // usage 单独一支：非 null 算命中，null 与整键缺失都不算
-        assert!(carries_terminal_signal(&json!({"usage": {"prompt_tokens": 1}})));
+        assert!(carries_terminal_signal(
+            &json!({"usage": {"prompt_tokens": 1}})
+        ));
         assert!(!carries_terminal_signal(&json!({"usage": Value::Null})));
         assert!(!carries_terminal_signal(&json!({})));
         // error 那一支：流内错误帧一律不许被按形状丢弃
-        assert!(carries_terminal_signal(&json!({"error": {"message": "boom"}})));
+        assert!(carries_terminal_signal(
+            &json!({"error": {"message": "boom"}})
+        ));
         // 非对象载荷不该被误判成命中
         assert!(!carries_terminal_signal(&json!([1, 2])));
         assert!(!carries_terminal_signal(&json!("data")));
@@ -1097,7 +1170,10 @@ mod tests {
     fn the_accumulated_reasoning_is_flushed_before_the_terminal_frame() {
         let terminal = officeace_terminal_frame();
         let mut coalescer = ReasoningCoalescer::new();
-        let mut out = feed(&mut coalescer, &frame(json!({"reasoning_content": "先想一句"})));
+        let mut out = feed(
+            &mut coalescer,
+            &frame(json!({"reasoning_content": "先想一句"})),
+        );
         assert!(out.is_empty(), "还没到阈值时不该下发");
         out.push_str(&feed(&mut coalescer, &terminal));
         let reasoning_at = out
@@ -1106,7 +1182,10 @@ mod tests {
         let terminal_at = out
             .find("\"finish_reason\":\"tool_calls\"")
             .expect("终止帧要下发");
-        assert!(reasoning_at < terminal_at, "顺序：思考在前、终止帧在后: {out}");
+        assert!(
+            reasoning_at < terminal_at,
+            "顺序：思考在前、终止帧在后: {out}"
+        );
         assert!(
             feed(&mut coalescer, "data: [DONE]\n\n").trim() == "data: [DONE]",
             "acc 已清空，[DONE] 处不该再补一帧空的思考"
@@ -1137,18 +1216,34 @@ mod tests {
     /// 也照样绿。
     #[test]
     fn a_custom_provider_policy_actually_strips_when_the_switch_is_on() {
-        let rewrite = Some(ModelRewrite { requested: "mine".to_string() });
-        let mut on = ReasoningCoalescer::new().with_policy(
-            FramePolicy::with_rewrite_and_think(rewrite.clone(), true),
+        let rewrite = Some(ModelRewrite {
+            requested: "mine".to_string(),
+        });
+        let mut on = ReasoningCoalescer::new()
+            .with_policy(FramePolicy::with_rewrite_and_think(rewrite.clone(), true));
+        let out = feed(
+            &mut on,
+            &frame(json!({"content": "<think>x</think>answer"})),
         );
-        let out = feed(&mut on, &frame(json!({"content": "<think>x</think>answer"})));
-        assert!(out.contains(r#""content":"answer""#), "开关开着必须剥掉标签: {out}");
-        assert!(out.contains(r#""model":"mine""#), "model 回写必须同时生效: {out}");
+        assert!(
+            out.contains(r#""content":"answer""#),
+            "开关开着必须剥掉标签: {out}"
+        );
+        assert!(
+            out.contains(r#""model":"mine""#),
+            "model 回写必须同时生效: {out}"
+        );
         let mut off = ReasoningCoalescer::new()
             .with_policy(FramePolicy::with_rewrite_and_think(rewrite, false));
-        let out = feed(&mut off, &frame(json!({"content": "<think>x</think>answer"})));
+        let out = feed(
+            &mut off,
+            &frame(json!({"content": "<think>x</think>answer"})),
+        );
         assert!(out.contains("<think>"), "开关关着时标签必须原样保留: {out}");
-        assert!(out.contains(r#""model":"mine""#), "关掉剥离不影响 model 回写: {out}");
+        assert!(
+            out.contains(r#""model":"mine""#),
+            "关掉剥离不影响 model 回写: {out}"
+        );
     }
 
     /// 开关关着（默认态）时，正文里的 think 标签**逐字节**原样下发。
@@ -1168,7 +1263,10 @@ mod tests {
     fn a_plugin_that_declares_think_strip_is_not_stripped_again() {
         let policy = FramePolicy::assembled_for_plugin(None, false, false, true, true);
         assert!(policy.think_strip, "插件声明的能力位要留在策略里");
-        assert!(!policy.strip_leading_think, "插件已剥过，核心必须关掉这一层");
+        assert!(
+            !policy.strip_leading_think,
+            "插件已剥过，核心必须关掉这一层"
+        );
         let mut coalescer = ReasoningCoalescer::new().with_policy(policy);
         let input = frame(json!({"content": "<think>kept by plugin</think>answer"}));
         assert_eq!(
@@ -1189,7 +1287,10 @@ mod tests {
             &mut coalescer,
             &frame(json!({"content": "<think>x</think>answer"})),
         );
-        assert!(out.contains(r#""content":"answer""#), "核心应剥掉开头块: {out}");
+        assert!(
+            out.contains(r#""content":"answer""#),
+            "核心应剥掉开头块: {out}"
+        );
         assert!(!out.contains("<think>"), "标签不能残留: {out}");
     }
 
@@ -1202,7 +1303,10 @@ mod tests {
         });
         let first = feed(&mut coalescer, &frame(json!({"content": "<thi"})));
         assert_eq!(first, "", "半截标签不能漏出去");
-        let second = feed(&mut coalescer, &frame(json!({"content": "nk>x</think>answer"})));
+        let second = feed(
+            &mut coalescer,
+            &frame(json!({"content": "nk>x</think>answer"})),
+        );
         assert!(
             second.contains(r#""content":"answer""#),
             "剥完标签后正文要完整下发: {second}"
@@ -1234,7 +1338,52 @@ mod tests {
                 }],
             })),
         );
-        assert!(out.contains(r#""finish_reason":"stop""#), "收尾信号不能被剥离逻辑吞掉: {out}");
+        assert!(
+            out.contains(r#""finish_reason":"stop""#),
+            "收尾信号不能被剥离逻辑吞掉: {out}"
+        );
         assert!(!out.contains("<thi"), "半截标签仍不能漏出去: {out}");
+    }
+
+    /// 单行上限的边界（`protocol::MAX_LINE_BYTES`）：跨 chunk 滞留的半行**恰好**等于
+    /// 上限时不算超限。分两片送、全程不带换行，补上换行后它是一条完整的非 `data:`
+    /// 行（原样透传），紧随其后的正常帧照常下发 —— 上限只拦「超了」，不能把贴着
+    /// 上限的合法流一并拦掉。
+    #[test]
+    fn coalescer_passes_a_half_line_at_exactly_the_line_buffer_limit() {
+        use crate::server::core::protocol::MAX_LINE_BYTES;
+        let mut coalescer = ReasoningCoalescer::new();
+        let head = frame(json!({ "content": "甲" }));
+        assert_eq!(
+            feed(&mut coalescer, &head),
+            head,
+            "半行之前的那一帧照常透传"
+        );
+        let half = vec![b'a'; MAX_LINE_BYTES];
+        assert!(coalescer.push(&half[..MAX_LINE_BYTES / 2]).is_empty());
+        assert!(
+            coalescer.push(&half[MAX_LINE_BYTES / 2..]).is_empty(),
+            "不带换行的半行不产出帧"
+        );
+        let tail = frame(json!({ "content": "乙" }));
+        let out = feed(&mut coalescer, &format!("\n\n{tail}"));
+        assert!(
+            out.ends_with(tail.as_str()),
+            "半行恰好等于上限：补上换行后，后面的帧照常下发"
+        );
+    }
+
+    /// 半行超过上限：这条流已被判定为失败，超限的那一行**不再下发** —— 既不整行
+    /// 透传、也不截断后继续解析。上游后来补上的换行与 `[DONE]` 一并作废，什么都不产出。
+    #[test]
+    fn coalescer_drops_an_oversized_half_line_at_the_line_buffer_limit() {
+        use crate::server::core::protocol::MAX_LINE_BYTES;
+        let mut coalescer = ReasoningCoalescer::new();
+        let oversized = vec![b'a'; MAX_LINE_BYTES + 1];
+        assert!(coalescer.push(&oversized).is_empty());
+        assert!(
+            coalescer.push(b"data: [DONE]\n\n").is_empty(),
+            "超限之后上游补上的换行与后续帧都不该再下发"
+        );
     }
 }

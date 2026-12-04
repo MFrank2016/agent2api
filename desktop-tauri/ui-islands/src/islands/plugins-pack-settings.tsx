@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Alert, Badge, Button, DialogSection, Input, Label, Switch } from '@ui'
+import { Alert, Badge, Button, DialogSection, Label, SearchInput, Switch } from '@ui'
 import { formatTime, pluginDescription, pluginName } from './plugins-shared'
 import type { PackProvider, PackSummary, PluginOperation, PluginUpdate, StorePlugin } from './plugins-types'
 import { PluginDetailsDialog, type PluginDetailsPane } from '../../../ui-shared/plugins-details'
@@ -76,7 +76,7 @@ export function PluginPackSettingsDialog({ pack, store, update, operation, disab
         {pack.unavailableReason ? <Alert>{t(pack.unavailableReason)}</Alert> : null}
         {!pack.unavailableReason && singleProvider?.overriddenBy ? <Alert>{t('已由其他插件接管，请到对应插件中管理。')}</Alert> : null}
         <PluginStartupSummary id={pack.id} status={startup} enabled={pack.enabled}
-          running={pack.host?.running && pack.entryPresent && !pack.updateRequired} error={pack.host?.lastError}
+          running={(pack.host?.ready ?? pack.host?.running) && pack.entryPresent && !pack.updateRequired} error={pack.host?.lastError}
           disabled={locked} onDiagnostics={diagnostics} retry={onReload} t={t} />
         <div className='flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-muted-foreground'>
           <span className={pack.signed ? undefined : 'text-warning'}>{pack.signed ? t('已签名') : t('未签名')}</span>
@@ -97,8 +97,14 @@ export function PluginPackSettingsDialog({ pack, store, update, operation, disab
           </span>
         </h3>
         <p className='m-0'>{t('这个包提供的提供商（可单独停用某一家）')}</p>
-        {pack.providers.length > 6 ? <Input type='search' value={search} placeholder={t('搜索提供商')} aria-label={t('搜索提供商')}
-          onChange={event => setSearch(event.currentTarget.value)} /> : null}
+        {pack.providers.length > 6 ? (
+          <SearchInput
+            value={search}
+            placeholder={t('搜索提供商')}
+            aria-label={t('搜索提供商')}
+            onValueChange={setSearch}
+          />
+        ) : null}
         <div className='max-h-[36vh] min-h-0 overflow-y-auto overscroll-contain'>
           {providers.map(provider => <div key={provider.id} className='flex items-center justify-between gap-3 border-t border-hairline py-2 first:border-t-0'>
             <Label htmlFor={`${idPrefix}-${provider.id}`} className='min-w-0 flex-1 flex-wrap text-[12.5px] text-foreground'>

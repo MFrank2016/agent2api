@@ -18,15 +18,7 @@
  */
 
 import * as React from "react";
-import {
-  Alert,
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
-  SegmentedControl,
-  Button,
-  Item,
-} from "@ui";
+import { Alert, SearchInput, SegmentedControl, Button, Item } from "@ui";
 
 import { isAddAccountProviderHidden } from "../../../ui-shared/provider-availability";
 import {
@@ -161,6 +153,7 @@ type CardItem = {
   icon?: string;
   site?: string;
   template?: string;
+  keywords?: string[];
 };
 
 /** 订阅入口只调整展示分类，继续使用真实提供商 ID 和原有登录流程。 */
@@ -194,6 +187,7 @@ function providerCards(
         count: 0,
         preset: true,
         sponsored: liveAds.has(preset.key),
+        keywords: [preset.key, ...(preset.aliases || [])].filter(Boolean),
       }));
     const subscriptions: CardItem[] = API_SUBSCRIPTION_PROVIDERS.flatMap(
       (id) => {
@@ -214,15 +208,21 @@ function providerCards(
     return [...cardsOf(promoted), ...subscriptions, ...cardsOf(ordinary)];
   }
   if (accountType === TYPE_CUSTOM) {
-    return (providers?.customList?.() || []).map((provider) => ({
-      id: provider.id,
-      label: provider.name || provider.id,
-      count: counts.get(provider.id) || 0,
-      custom: true,
-      icon: providerPresetIcon(provider),
-      site: providerSiteLabel(provider.baseUrl),
-      template: presetOfProvider(provider)?.name,
-    }));
+    return (providers?.customList?.() || []).map((provider) => {
+      const preset = presetOfProvider(provider);
+      return {
+        id: provider.id,
+        label: provider.name || provider.id,
+        count: counts.get(provider.id) || 0,
+        custom: true,
+        icon: providerPresetIcon(provider),
+        site: providerSiteLabel(provider.baseUrl),
+        template: preset?.name,
+        keywords: preset
+          ? [preset.key, ...(preset.aliases || [])].filter(Boolean)
+          : undefined,
+      };
+    });
   }
   const list = runtime
     .filter(
@@ -433,7 +433,7 @@ export function PickStep({
           (catalog.get(type) || []).filter(
             (item) =>
               !keyword ||
-              [item.label, item.site, item.template]
+              [item.label, item.site, item.template, ...(item.keywords || [])]
                 .filter(Boolean)
                 .join(" ")
                 .toLowerCase()
@@ -537,18 +537,13 @@ export function PickStep({
           id="add-search-wrap"
           className="add-provider-search ml-auto max-w-[340px] min-w-0 flex-[1_1_200px]"
         >
-          <InputGroup>
-            <InputGroupAddon>⌕</InputGroupAddon>
-            <InputGroupInput
-              id="add-provider-search"
-              type="search"
-              placeholder={t("搜索提供商…")}
-              autoComplete="off"
-              aria-label={t("搜索提供商")}
-              value={search}
-              onChange={(event) => onSearchChange(event.currentTarget.value)}
-            />
-          </InputGroup>
+          <SearchInput
+            id="add-provider-search"
+            placeholder={t("搜索提供商…")}
+            aria-label={t("搜索提供商")}
+            value={search}
+            onValueChange={onSearchChange}
+          />
         </span>
       </div>
       {/* 跨分类命中提示：拦在卡片网格上方（不进滚动区），点一下直接切到「全部」 */}

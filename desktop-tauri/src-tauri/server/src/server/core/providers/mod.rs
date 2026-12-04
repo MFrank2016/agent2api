@@ -77,6 +77,7 @@ pub mod custom;
 /// **配额类失败的归类**：把「429 + 错误文案」判成额度 / 限流 / 套餐 / 验证码
 /// 几种冷却口径，供重试与账号冷却共用（见模块头）。
 pub mod error_kind;
+pub mod embeddings;
 pub mod images;
 /// LobsterAI（有道龙虾）的内置实现（账号保活 / 签到 / 登录增强仍在迁移期）。
 /// 插件化完成后由插件接管；当前 `core::auto_checkin` 的令牌保活与本地账号
@@ -104,6 +105,7 @@ pub mod policy;
 pub mod missing_plugin;
 pub mod qoder;
 pub mod refresh_flight;
+pub mod rerank;
 pub mod router;
 pub mod retry;
 pub mod workbuddy;

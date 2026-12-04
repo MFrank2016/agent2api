@@ -254,11 +254,12 @@ pub fn authorized_models() -> Result<
     })?;
     let (scope, identity) = access_for_id(&id)?;
     validate_scope(&models, &scope)?;
-    if let Some(limit) = scope.usage_limit() {
+    if scope.restricts_usage() || scope.restricts_concurrency() {
         let _lease = crate::server::core::key_usage::check_and_reserve(
             scope.key_id(),
             scope.key_name(),
-            limit,
+            scope.usage_limit(),
+            scope.max_concurrent(),
         )?;
     }
     Ok((models, identity))
