@@ -465,9 +465,16 @@ pub(super) async fn forward_with_providers(
 ) -> Result<ForwardOutcome, GatewayError> {
     let model = model_of(ctx.body);
     if ctx.routing.group.is_some() {
+        let mut by_reason = serde_json::Map::new();
+        for entry in &ctx.routing.group_projection.blocked {
+            let Some(state) = entry.get("state").and_then(Value::as_str) else { continue; };
+            let count = by_reason.get(state).and_then(Value::as_u64).unwrap_or(0) + 1;
+            by_reason.insert(state.to_string(), Value::from(count));
+        }
         ctx.telemetry.set_route_decision(json!({ "scope": ctx.routing.scope, "configSnapshot": ctx.routing.json(),
             "strategy": ctx.routing.settings.strategy.as_str(), "sticky": ctx.routing.settings.sticky.as_str(),
             "ordered": [], "blocked": ctx.routing.group_projection.blocked.iter().take(12).collect::<Vec<_>>(),
+            "blockedByReason": by_reason,
             "orderedTotal": ctx.routing.group_projection.accounts.len(), "blockedTotal": ctx.routing.group_projection.blocked.len() }));
     }
     // 候选家来自 `route_for_forward`（目录里没有这个模型名时会回落成默认
@@ -485,6 +492,7 @@ pub(super) async fn forward_with_providers(
         if ctx.images.is_some() { return Err(GatewayError::bad_request("对话路由组不能用于图片生成")); }
         if ctx.embeddings { return Err(GatewayError::bad_request("对话路由组不能用于嵌入向量请求")); }
         if ctx.rerank { return Err(GatewayError::bad_request("对话路由组不能用于重排请求")); }
+        if ctx.decision.is_some() { return Err(GatewayError::bad_request("对话路由组不能用于决策评估请求")); }
         ctx.routing.providers(Vec::new())
     } else if ctx.ignore_model_gate {
         ctx.key_scope
@@ -498,16 +506,19 @@ pub(super) async fn forward_with_providers(
         ctx.routing.providers(crate::server::core::providers::embeddings::embedding_providers(&model))
     } else if ctx.rerank {
         ctx.routing.providers(crate::server::core::providers::rerank::rerank_providers(&model))
+    } else if ctx.decision.is_some() {
+        ctx.routing.providers(crate::server::core::providers::decisions::decision_providers(&model))
     } else {
         route_for_forward(&model)
     };
-    let candidates: Vec<_> = if ctx.images.is_some() || ctx.embeddings || ctx.rerank || ctx.routing.group.is_some() {
+    let candidates: Vec<_> = if ctx.images.is_some() || ctx.embeddings || ctx.rerank || ctx.decision.is_some() || ctx.routing.group.is_some() {
         candidates
     } else {
         candidates.into_iter().filter(|provider| {
             !crate::server::core::providers::images::provider_model_is_image(provider, &model)
                 && !crate::server::core::providers::embeddings::provider_model_is_embedding(provider, &model)
                 && !crate::server::core::providers::rerank::provider_model_is_rerank(provider, &model)
+                && !crate::server::core::providers::decisions::provider_model_is_decision(provider, &model)
         }).collect()
     };
     if !ctx.compact_routed && ctx.routing.group.is_none() && crate::server::core::providers::catalog::providers_for_model(&model).is_empty() {
@@ -574,6 +585,7 @@ pub(super) async fn forward_with_providers(
     if ctx.images.is_none()
         && !ctx.embeddings
         && !ctx.rerank
+        && ctx.decision.is_none()
         && ctx.pinned_account.is_none()
         && !ctx.ignore_model_gate
         && !ctx.compact_routed
@@ -804,10 +816,18 @@ async fn attempt_queue(
         if ctx.telemetry.is_cancelled() {
             return Err(cancellation::cancelled_error());
         }
-        let mut target = super::account_admission::select(
+        let mut target = match super::account_admission::select(
             service, provider_ids, &cooldown_keys, &tried_ids, ctx.pinned_account,
             &conv_key, &ctx.routing, connections, ctx.telemetry,
-        ).await?;
+        ).await {
+            Ok(target) => target,
+            Err(error) => {
+                if let Some(snapshot) = error.route_snapshot() {
+                    ctx.telemetry.set_route_decision(snapshot.clone());
+                }
+                return Err(error);
+            }
+        };
         // 本次请求的出网代理临时覆盖（模型测试专用）：`Some(None)` = 强制直连，
         // `Some(Some(proxy))` = 强制走指定节点。本仓的出口模型是 `AccountEgress`
         // （直连 / 单出口 / 轮询组），所以这里把覆盖值换算成对应的出口形态。
@@ -1021,6 +1041,13 @@ async fn attempt_queue(
                 target.provider
             ))
             .with_code("rerank_unsupported_provider"));
+        }
+        if ctx.decision.is_some() {
+            return Err(GatewayError::bad_request(format!(
+                "提供商「{}」不支持决策评估（Decisions / System One）接口",
+                target.provider
+            ))
+            .with_code("decision_unsupported_provider"));
         }
         // 查表与租约登记原子完成；切换期间等待新执行体，不消耗上游重试预算。
         let ready = crate::server::core::providers::adapter::adapter_by_id_ready(&target.provider);
@@ -1717,10 +1744,12 @@ async fn attempt_queue(
                     // 时，粘的必须是现在这个能干活的。
                     let route_settings = config::routing_settings();
                     if let Some(account_id) = target.account_id.as_deref() {
-                        if route_settings.breaker_enabled {
+                        // 熔断开关与恢复阈值统一以错误策略快照为准，与失败记账侧同源。
+                        let policy = &ctx.error_policy.settings;
+                        if policy.breaker {
                             service
                                 .route
-                                .breaker_success(account_id, route_settings.breaker_success_threshold);
+                                .breaker_success(account_id, policy.breaker_successes as i64);
                         }
                         note_route_success(service, account_id, &wire_model);
                         // 这次转发成功 = 账号的登录态**此刻确实可用**：清掉可能
@@ -2785,7 +2814,7 @@ pub(super) async fn attempt_custom(
     // **即将发送**。`send_body` 对自定义 id 是零改写（它的模型名改写只认
     // modelRules），处理结果就是「提示词/脱敏后的客户端请求体」—— 自定义
     // 语义的改写（映射 alias → 真名、思考等级）在 forward 里做。
-    let native = if !ctx.embeddings && !ctx.rerank && super::native_payload::eligible(ctx, &provider_id, target.account.as_ref())? { ctx.native } else { None };
+    let native = if ctx.images.is_none() && !ctx.embeddings && !ctx.rerank && ctx.decision.is_none() && super::native_payload::eligible(ctx, &provider_id, target.account.as_ref())? { ctx.native } else { None };
     let send = match match native {
         Some(native) => super::native_payload::prepare(ctx, native, &provider_id, target.account.as_ref(), degraded),
         None => send_body(ctx, &provider_id, target.account.as_ref(), degraded).await,
@@ -2843,7 +2872,19 @@ pub(super) async fn attempt_custom(
         let direct_model = ctx.direct_model.as_ref().map(|_| model_of(ctx.body));
         let route_model = direct_model.as_deref()
             .or_else(|| ctx.routing.group.as_ref().map(|group| group.model.as_str()));
-        let attempt = if ctx.embeddings {
+        let attempt = if let Some(operation) = ctx.images {
+            custom_forward::forward_images(
+                &service.store,
+                &provider_id,
+                target.account_id.as_deref().unwrap_or(""),
+                &send.body,
+                operation,
+                route_model,
+                egress.primary().cloned(),
+                ctx.telemetry,
+            )
+            .await
+        } else if ctx.embeddings {
             custom_forward::forward_embeddings(
                 &service.store,
                 &provider_id,
@@ -2860,6 +2901,18 @@ pub(super) async fn attempt_custom(
                 &provider_id,
                 target.account_id.as_deref().unwrap_or(""),
                 &send.body,
+                route_model,
+                egress.primary().cloned(),
+                ctx.telemetry,
+            )
+            .await
+        } else if let Some(decision_protocol) = ctx.decision {
+            custom_forward::forward_decisions(
+                &service.store,
+                &provider_id,
+                target.account_id.as_deref().unwrap_or(""),
+                &send.body,
+                decision_protocol,
                 route_model,
                 egress.primary().cloned(),
                 ctx.telemetry,

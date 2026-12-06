@@ -193,6 +193,11 @@ fn print_help() {
 fn main() -> ExitCode {
     // 订阅辅助进程（Claude/ChatGPT/Codex 的本地助手）先于参数解析：
     // 它由订阅链路自己以固定参数拉起，不需要也不应走 CLI 校验。
+    if std::env::args_os().nth(1).is_some_and(|arg| {
+        arg == agent2api_server::server::core::plugin_host::ANTIGRAVITY_MCP_BRIDGE_ARG
+    }) {
+        return agent2api_server::server::core::plugin_host::run_antigravity_mcp_bridge();
+    }
     if let Some(code) = agent2api_server::server::core::providers::subscriptions::dispatch_helper()
     {
         return ExitCode::from(code);

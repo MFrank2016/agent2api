@@ -165,6 +165,28 @@ Rename `target/wasm32-unknown-unknown/release/<crate>.wasm` to match `pack.json.
 
 ## 7. Protocol Change Log
 
+### After `3.6.2-beta.3` — `desktop.launch.v1` Linux `switch_only` Client & Remote Server Switching
+
+- **What changed**:
+  - Extended `wasm.json` `desktop_launch.clients[]` validation to accept `"platform": "linux"` (currently restricted to `"switch_only": true`, `"root": "home"` / `"installation"` locations, `json_file` / `sqlite` credential resources, and `"identity": { "kind": "elf_executable" }` or `"json_product"`).
+  - Updated `desktop.launch.check` / `desktop.launch.prepare` host context `platform` field to reflect the selected client's declared platform (`"windows"` or `"linux"`) instead of always `"windows"`.
+  - Desktop clients connected to a remote server can now choose whether to switch accounts on the local machine or on the remote server itself (Linux systemd/foreground or Windows interactive desktop/foreground).
+- **Effective from**: First Agent2API host release after `3.6.2-beta.3` (paired with updated `agent2api-wasm-antigravity` declaring `cli-linux`).
+- **Compatibility & migration**:
+  - **Existing plugins declaring only Windows clients (or no `desktop_launch`)**: 100% backward-compatible; no manifest or code changes required.
+  - **Plugins declaring `"platform": "linux"` on an older host**: Rejected by `desktop_launch` manifest validation at load time — upgrade the Agent2API host before installing a plugin that adds Linux `desktop_launch` clients.
+
+### After `3.6.2-beta.2` — Official Antigravity ACP Host Capability (`antigravity.acp.v1`)
+
+- **What changed**:
+  - Added provider-restricted host capability `antigravity.acp.v1` (exclusive to the official `antigravity` provider; requires `accounts.cas.v1`, `chat.stream.v1`, `catalog.v1`, `login.forms.v1`) and matching `agent2api_wasm_sdk::antigravity_acp` helpers.
+  - The official Antigravity WASM plugin now delegates chat streaming, client tool calls (via the host's built-in loopback MCP bridge), model listing, usage/quota queries, token refresh, and official login (`agy acp --login`) to the verified, unmodified official `agy` CLI with per-account isolated `--gemini_dir` directories, dropping direct CloudCode reverse-proxy origins (`origins: []`) and direct image generation/editing while seamlessly reusing stored OAuth credentials.
+  - Unchanged: `pack.json` / `wasm.json` formats, `protocol: 1`, `abi: 1`, package size caps, and all generic host capabilities.
+- **Effective from**: First Agent2API host release after `3.6.2-beta.2` (paired with the updated Antigravity WASM plugin built against the new SDK; pin exact versions on release).
+- **Compatibility & migration**:
+  - **Existing third-party and other official plugins**: 100% backward-compatible; no manifest, code, or build changes needed. Third-party plugins must not declare `antigravity.acp.v1` (rejected by host allowlist).
+  - **New Antigravity plugin on an older host**: Rejected at load time because `antigravity.acp.v1` is unknown — update the Agent2API host before updating the Antigravity plugin. Stored Antigravity accounts are reused automatically; if Google enforces the `aicode` OAuth scope on a legacy 6-scope token (`antigravity_scope_relogin`), re-signing in once upgrades the credential.
+
 ### After `3.6.2-beta.2` — Unified `community-plugins.json` & `schemaVersion: 2` Custom Sources
 
 - **What changed**: Community auto-discovery (`#agent2api-plugin`) and Custom Plugin Sources now support all three plugin categories (`agent`/`web`, `scheduled_task`, `local_collector`) via `community-plugins.json` (`schemaVersion: 2`). Legacy `community-wasm.json` (`schemaVersion: 1`) continues serving provider-only plugins for older clients.

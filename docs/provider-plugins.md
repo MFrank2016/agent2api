@@ -121,7 +121,7 @@ my-provider-plugin/
 | `images.v1` / `resources.fetch-public.v1` | 图片输入处理、生图以及公开图片资源读取 | `resources.fetch-public.v1` 依赖 `resources.v1` |
 | `errors.v1` / `protocol.convert.v1` | 结构化错误分类与协议转换辅助 | — |
 
-> 部分专属能力（如固定本机凭据读取、特定厂商人机验证等）受宿主白名单保护，仅对对应官方提供商开放，第三方插件请只使用上述通用能力。
+> 部分专属能力（如固定本机凭据读取、特定厂商人机验证、官方 `antigravity.acp.v1` 受控 CLI 桥接等）受宿主白名单保护，仅对对应官方提供商开放，第三方插件请只使用上述通用能力。
 
 ---
 
@@ -301,6 +301,28 @@ my-demo-provider-0.1.0-wasm32-unknown-unknown.zip
 ## 六、协议变更记录
 
 每次调整插件协议、宿主能力或体积 / 资源上限，都在这里记录「变了什么、从哪个版本起生效、旧插件怎么办」。
+
+### 2026-12（3.6.2-beta.3 之后）：`desktop.launch.v1` 新增 Linux 仅切凭证支持与远程服务器切号
+
+- **变更内容**
+  - `wasm.json` 的 `desktop_launch.clients[]` 扩展支持 `"platform": "linux"`：要求 `"switch_only": true`，允许 `"identity": { "kind": "elf_executable" }`（校验可执行权限与 ELF 头）或 `"json_product"`，位置基准限 `home`（资源位置允许 `home` / `installation`），存储支持 `json_file` / `sqlite`（不支持 Windows 专属 `keyring`）。
+  - `desktop.launch.check` 与 `desktop.launch.prepare` 的上下文 `platform` 字段由固定 `"windows"` 改为动态传入当前客户端声明的平台（`"windows"` 或 `"linux"`）。
+  - 桌面端连接远程服务器时，支持直接选择切「本机」或切「远程服务器」（远端 Linux 非容器与 Windows 交互式桌面/前台形态均适用），并自动避开反代隔离进程（`--gemini_dir`）。
+- **生效版本**：主程序 `3.6.2-beta.3` 之后的发布版本，以及新增 Linux 客户端声明的插件包（如 `agent2api-wasm-antigravity` 的 `cli-linux`）。
+- **兼容性与迁移**
+  - **既有仅声明 Windows 客户端或未声明 `desktop.launch.v1` 的插件 100% 向后兼容**，无需任何改动。
+  - **新增 `"platform": "linux"` 的新版插件 + 旧版主程序**：旧版主程序的清单校验只允许 `"platform": "windows"`，安装或加载时会被拦截；请先升级主程序再更新插件。
+
+### 2026-12（3.6.2-beta.2 之后）：新增官方 Antigravity 受控 ACP 宿主能力（`antigravity.acp.v1`）
+
+- **变更内容**
+  - 新增受提供商白名单保护的宿主能力 `antigravity.acp.v1`（仅限官方 `antigravity` 提供商，前置依赖 `accounts.cas.v1`、`chat.stream.v1`、`catalog.v1`、`login.forms.v1`），并在 `agent2api-wasm-sdk` 中同步新增 `antigravity_acp` 辅助模块。
+  - 官方 Antigravity WASM 插件由直连 CloudCode 反代切换为经受控宿主调用未修改的官方 `agy` CLI（ACP 对话流式转发、内置零依赖本地 MCP 工具桥、`agy models`、`agy usage --json`、官方续期与 `agy acp --login` 登录，按账号目录隔离 `--gemini_dir`）；`origins` 清空为空数组，移除直连生图与改图，保留存量账号凭据无缝复用（老 6-scope 令牌如遇上游强制 `aicode` 权限则返回 `antigravity_scope_relogin` 提示重登）。
+  - 未调整：`pack.json` / `wasm.json` 格式、`protocol: 1`、`abi: 1`、包体与单条消息上限以及所有通用宿主能力。
+- **生效版本**：主程序 `3.6.2-beta.2` 之后的发布版本，以及基于新版 `agent2api-wasm-sdk` 构建的 Antigravity WASM 插件（正式发版时补上确切版本号）。
+- **兼容性与迁移**
+  - **既有第三方插件与其他官方插件 100% 向后兼容**，无需任何改动；第三方插件声明 `antigravity.acp.v1` 会被宿主按白名单拒绝。
+  - **新版 Antigravity 插件 + 旧版主程序**：旧主程序不识别 `antigravity.acp.v1`，安装/加载时会被拦下，需先升级主程序再更新插件。存量 Antigravity 账号无需删除重建。
 
 ### 2026-12（3.6.2-beta.2 之后）：社区目录与自定义插件源全面支持三类插件
 

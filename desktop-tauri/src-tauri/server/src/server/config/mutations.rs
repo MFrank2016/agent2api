@@ -59,6 +59,17 @@ fn try_update_raw_fields_inner<T, E>(
             crate::server::core::model_rules::ModelRules::from_raw(&next.raw),
         );
     }
+    if next
+        .raw
+        .get(crate::server::core::custom_providers::KEY_CUSTOM_PROVIDERS)
+        != previous
+            .raw
+            .get(crate::server::core::custom_providers::KEY_CUSTOM_PROVIDERS)
+    {
+        next.custom_providers = std::sync::Arc::new(
+            crate::server::core::custom_providers::parse_items_from_raw(&next.raw),
+        );
+    }
     if next.raw.get(super::error_policy::KEY_ERROR_POLICY)
         != previous.raw.get(super::error_policy::KEY_ERROR_POLICY)
     {
@@ -80,6 +91,11 @@ fn try_update_raw_fields_inner<T, E>(
         != previous.raw.get(super::compact_routes::KEY_COMPACT_ROUTES)
     {
         next.compact_routes = super::compact_routes::from_raw(&next.raw);
+    }
+    if next.raw.get(super::title_routes::KEY_TITLE_ROUTES)
+        != previous.raw.get(super::title_routes::KEY_TITLE_ROUTES)
+    {
+        next.title_routes = super::title_routes::from_raw(&next.raw);
     }
     if next.raw.get(super::runtime_capacity::KEY_RUNTIME_CAPACITY)
         != previous

@@ -41,6 +41,7 @@ import {
   SelectTrigger,
   SelectValue,
   Switch,
+  CardAction,
   CardHeader,
   Card,
   CardContent,
@@ -49,8 +50,8 @@ import {
 } from "@ui";
 import { ChevronDownIcon, KeyIcon } from "./settings-account-ui";
 import {
-  CATEGORIES,
   CAPTCHA_POOL_FIELDS,
+  CATEGORIES,
   IMAGE_COMPRESS_FIELDS,
   modelsDevStateText,
   NOTES,
@@ -90,14 +91,14 @@ import {
   refreshDeveloperRoleCompat,
   refreshReasoningCollapse,
   refreshImageCompress,
-  refreshClineHeaders,
   refreshCors,
-  refreshCaptchaPool,
   refreshModelsDev,
   refreshQueue,
   refreshRetention,
   refreshStorage,
   refreshTimeouts,
+  refreshClineHeaders,
+  refreshCaptchaPool,
   renderDebug,
   renderCors,
   renderPrompt,
@@ -108,14 +109,15 @@ import {
   renderStorage,
   resolveRetentionConfirm,
   restoreCategory,
-  saveClineHeaders,
   saveCors,
+  saveClineHeaders,
   saveCaptchaPoolField,
   saveDebug,
   saveImageCompressEnabled,
   saveImageCompressField,
   saveModelsDev,
   saveQueueField,
+  saveRequestLogEnabled,
   saveRetentionField,
   saveDeveloperRoleCompat,
   saveReasoningCollapse,
@@ -170,11 +172,22 @@ import { WebToolsPanel } from "./settings-web-tools";
 import { ClientIdentificationPanel } from "../../../ui-shared/client-identification-panel";
 import { useLoginNoAutoOpen } from "../../../ui-shared/login-browser-prefs";
 import { PrivacyPanel } from "./settings-privacy";
-import { ProviderSettingsPane } from "./settings-providers";
+import { openPluginDetailsForProvider } from "./plugins-navigation";
+import { api as pluginsApi } from "./plugins-shared";
 import { clientIdentificationApi } from "./settings-client-identification";
 // 侧边栏菜单面板（设置 → 显示）：显隐 / 顺序 / 分组。布局模型在
 // ui/sidebar-layout.js（经典脚本，主侧边栏渲染与这里共用同一份），见该文件的模块头
 import { SidebarPane } from "./sidebar-pane";
+import { setAboutTab } from "./about-tab-state";
+import {
+  searchSettings,
+  type SettingsSearchEntry,
+} from "./settings-search-index";
+import {
+  SettingsSearchInput,
+  SettingsSearchResults,
+  scrollAndHighlightSetting,
+} from "./settings-search";
 import { t } from "../i18n";
 import { Alert } from "@ui";
 
@@ -429,56 +442,59 @@ function GeneralPane({ snap }: { snap: SettingsSnapshot }) {
 
   return (
     <>
-      <Card render={<section />} className="panel">
-        <BrandingSettingsPanel disabled={snap.busy !== null} />
+      <BrandingSettingsPanel disabled={snap.busy !== null} />
 
-        <PanelHead
-          title={t("启动与托盘")}
-          tip={TIPS.tray}
-          badge={
-            app.status === "ready" ? (
-              <StatusBadge tone="ok">{t("已应用")}</StatusBadge>
-            ) : app.status === "unavailable" ? (
-              <StatusBadge tone="bad">{t("不可用")}</StatusBadge>
-            ) : (
-              <StatusBadge tone="idle">{t("检测中…")}</StatusBadge>
-            )
-          }
-        />
-        <CardContent className="panel-body">
-          <div className="settings-switches">
-            {/* 主进程没返回启动设置时开关仍可拨（照旧实现）：拨了直接发全量 patch，
-                保存成功即回到「已应用」，不必让用户重开程序 */}
-            <SwitchRow
-              id="settings-close-to-tray"
-              label={t("关闭窗口时最小化到托盘")}
-              checked={app.closeToTray}
-              disabled={snap.busy === "app"}
-              onCheckedChange={(next) => void saveToggle("tray", next)}
-            />
-            {/* 轻量模式依赖「关闭到托盘」：关掉托盘时该开关无意义，置灰并提示 */}
-            <SwitchRow
-              id="settings-lightweight"
-              label={t("轻量模式（关窗释放界面内存）")}
-              tip={TIPS.lightweight}
-              checked={app.lightweightMode}
-              disabled={snap.busy === "app" || !app.closeToTray}
-              onCheckedChange={(next) => void saveToggle("lightweight", next)}
-            />
-            <SwitchRow
-              id="settings-autostart"
-              label={t("开机自动启动")}
-              checked={app.autostart}
-              disabled={snap.busy === "app"}
-              onCheckedChange={(next) => void saveToggle("autostart", next)}
-            />
-          </div>
-          <div className="settings-state">{appState}</div>
-        </CardContent>
-      </Card>
+      {/* 启动与托盘仅桌面端有宿主能力，网页端隐藏以避免无效开关 */}
+      {!snap.panelLogin ? (
+        <Card render={<section />} className="panel">
+          <PanelHead
+            title={t("启动与托盘")}
+            tip={TIPS.tray}
+            badge={
+              app.status === "ready" ? (
+                <StatusBadge tone="ok">{t("已应用")}</StatusBadge>
+              ) : app.status === "unavailable" ? (
+                <StatusBadge tone="bad">{t("不可用")}</StatusBadge>
+              ) : (
+                <StatusBadge tone="idle">{t("检测中…")}</StatusBadge>
+              )
+            }
+          />
+          <CardContent className="panel-body">
+            <div className="settings-switches">
+              {/* 主进程没返回启动设置时开关仍可拨（照旧实现）：拨了直接发全量 patch，
+                  保存成功即回到「已应用」，不必让用户重开程序 */}
+              <SwitchRow
+                id="settings-close-to-tray"
+                label={t("关闭窗口时最小化到托盘")}
+                checked={app.closeToTray}
+                disabled={snap.busy === "app"}
+                onCheckedChange={(next) => void saveToggle("tray", next)}
+              />
+              {/* 轻量模式依赖「关闭到托盘」：关掉托盘时该开关无意义，置灰并提示 */}
+              <SwitchRow
+                id="settings-lightweight"
+                label={t("轻量模式（关窗释放界面内存）")}
+                tip={TIPS.lightweight}
+                checked={app.lightweightMode}
+                disabled={snap.busy === "app" || !app.closeToTray}
+                onCheckedChange={(next) => void saveToggle("lightweight", next)}
+              />
+              <SwitchRow
+                id="settings-autostart"
+                label={t("开机自动启动")}
+                checked={app.autostart}
+                disabled={snap.busy === "app"}
+                onCheckedChange={(next) => void saveToggle("autostart", next)}
+              />
+            </div>
+            <div className="settings-state">{appState}</div>
+          </CardContent>
+        </Card>
+      ) : null}
 
       <Card render={<section />} className="panel">
-        <PanelHead title={t("账号登录")} />
+        <PanelHead title={t("AI 账号授权方式")} />
         <CardContent className="panel-body">
           <div className="settings-switches">
             <SwitchRow
@@ -499,8 +515,6 @@ function GeneralPane({ snap }: { snap: SettingsSnapshot }) {
           </div>
         </CardContent>
       </Card>
-
-      <UnitsPanel snap={snap} />
     </>
   );
 }
@@ -620,7 +634,7 @@ function themeStateText(mode: ThemeMode): string {
  * 网页端：主题照常可用（data-theme 是纯 CSS 生效，窗口主题在 shim 里是空实现）；
  * 界面缩放禁用 —— 浏览器里的缩放归浏览器自己的 Ctrl +/- 管。
  */
-function DisplayPane() {
+function DisplayPane({ snap }: { snap: SettingsSnapshot }) {
   const [theme, setTheme] = React.useState<ThemeMode>(readThemeMode);
   const [zoom, setZoom] = React.useState<number>(readZoomPercent);
   // 账号列表的两项「怎么看这张表」偏好：合计口径与账号名掩码。
@@ -755,6 +769,10 @@ function DisplayPane() {
           <div className="settings-state">{STATES.languageHint}</div>
         </CardContent>
       </Card>
+
+      <UnitsPanel snap={snap} />
+
+      <BrandingSettingsPanel disabled={snap.busy !== null} />
 
       {/* 账号列表：合计口径 / 账号名掩码。与上面三项同属「怎么看这张表」的纯前端
           偏好（localStorage，见 accounts-store 的 GROUP_TOTAL_FILTERED_KEY 与
@@ -1233,7 +1251,6 @@ function GatewayPane({
         </CardContent>
       </Card>
 
-      <SanitizePanel snap={snap} />
       <WebToolsPanel />
 
       {/* 思考标签：本地新增（上游 beta.4 未包含）。与指纹脱敏同一套读-写-回滚口径 */}
@@ -1640,6 +1657,7 @@ function SecurityPane({ snap }: { snap: SettingsSnapshot }) {
   return (
     <>
       <PrivacyPanel snap={snap} />
+      <SanitizePanel snap={snap} />
 
       <Card render={<section />} className="panel">
         <PanelHead
@@ -1694,29 +1712,6 @@ function SecurityPane({ snap }: { snap: SettingsSnapshot }) {
       {/* 可逆出站脱敏：与上面的跨域、下面的指纹脱敏同属「安全」，但语义独立 ——
           它只改发给上游的副本、回复里还原，且失败时拒绝发送（fail-closed）。 */}
       <MaskingPanel snap={snap} />
-
-      {/* 机器人校验搬到「账户」分类（与管理员账号、登录开关同层）。
-          这里保留「退出登录」—— 它属于「当前这一端的会话」，与安全分类的
-          其它项（跨域、脱敏）不是一类。 */}
-      {/* 面板登录：仅网页端（桌面壳的面板跟着应用走，没有「登录面板」的概念） */}
-      {snap.panelLogin ? (
-        <Card render={<section />} className="panel" id="panel-login-section">
-          <PanelHead title={t("面板登录")} />
-          <CardContent className="panel-body">
-            <div className="hint">{NOTES.panelLogin}</div>
-            <div className="mt-2.5">
-              <Button
-                id="btn-panel-logout"
-                variant="outline"
-                disabled={loggingOut}
-                onClick={() => void onLogout()}
-              >
-                {t("退出登录")}
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
-      ) : null}
     </>
   );
 }
@@ -1747,7 +1742,8 @@ function storageBadge(state: StorageState): React.ReactNode {
 }
 
 /**
- * 「账户」分类：管理员账号（改密码）、机器人校验（两端各一张开关）、重置说明。
+ * 「账户」分类：管理员账号（改密码与重置说明）、面板登录（网页端退出登录）、
+ * 机器人校验（两端各一张开关）、第三方登录（OAuth）。
  *
  * ── 为什么登录开关做成只读 ────────────────────────────────────
  * 「是否要求登录」由「库里有没有管理员」决定（见 `access::panel_auth_enabled`），
@@ -1758,7 +1754,15 @@ function storageBadge(state: StorageState): React.ReactNode {
 function AccountPane({ snap }: { snap: SettingsSnapshot }) {
   const account = snap.account;
   const [resetOpen, setResetOpen] = React.useState(false);
+  // 「退出登录」成功后整页跳回登录页，那时组件已不在；只有失败才需要把按钮解禁
+  const [loggingOut, setLoggingOut] = React.useState(false);
   const initial = (account.username?.trim().slice(0, 1) || "A").toUpperCase();
+
+  async function onLogout(): Promise<void> {
+    setLoggingOut(true)
+    const ok = await panelLogout()
+    if (!ok) setLoggingOut(false)
+  }
 
   return (
     <>
@@ -1874,6 +1878,29 @@ function AccountPane({ snap }: { snap: SettingsSnapshot }) {
         </CardContent>
       </Card>
 
+      {/* 面板登录：仅网页端（桌面壳的面板跟着应用走，没有「登录面板」的概念） */}
+      {snap.panelLogin ? (
+        <Card render={<section />} className='panel' id='panel-login-section'>
+          <CardHeader>
+            <CardTitle>{t('面板登录')}</CardTitle>
+            <CardAction>
+              <Button
+                id='btn-panel-logout'
+                variant='outline'
+                size='sm'
+                disabled={loggingOut}
+                onClick={() => void onLogout()}
+              >
+                {t('退出登录')}
+              </Button>
+            </CardAction>
+          </CardHeader>
+          <CardContent className='flex flex-col gap-3'>
+            <div className='hint'>{NOTES.panelLogin}</div>
+          </CardContent>
+        </Card>
+      ) : null}
+
       <CaptchaSettingsPanel disabled={snap.busy !== null} />
 
       <OauthSettingsPanel />
@@ -1966,6 +1993,20 @@ function DataPane({ snap }: { snap: SettingsSnapshot }) {
           }
         />
         <CardContent className="panel-body">
+          <div className="settings-switches">
+            <SwitchRow
+              id="settings-retention-request-log-enabled"
+              label={t(
+                "记录请求日志明细（关闭后不写入逐条请求与正文，显著减少磁盘写入；按天报表、限流和 Key 用量仍正常统计）",
+              )}
+              checked={snap.retention.requestLogEnabled}
+              disabled={
+                snap.retention.status !== "ready" ||
+                snap.busy === "retention"
+              }
+              onCheckedChange={(next) => void saveRequestLogEnabled(next)}
+            />
+          </div>
           <div className="retention-list">
             {RETENTION_FIELDS.map((field) => (
               <NumberRow
@@ -2337,27 +2378,44 @@ function PasswordDialog({
  * 依赖 `category`：切到「网关」分类时重拉一次，用户刚装完插件切回来
  * 就能看到新面板。
  */
+let cachedAdminPanels: Set<string> | null = null
+let cachedAdminPanelsRev = ''
+let cachedAdminPanelsAt = 0
+
 function useAdminPanels(category: string): Set<string> {
-  const [panels, setPanels] = React.useState<Set<string>>(() => new Set());
+  const [panels, setPanels] = React.useState<Set<string>>(
+    () => cachedAdminPanels ?? new Set(),
+  );
   React.useEffect(() => {
+    const needRefresh =
+      cachedAdminPanels === null ||
+      category === "gateway" ||
+      Date.now() - cachedAdminPanelsAt >= 60_000;
+    if (!needRefresh) return;
     let cancelled = false;
     void (async () => {
       try {
-        const internals = (
-          window as unknown as {
-            __TAURI_INTERNALS__?: {
-              invoke?: (command: string, args?: unknown) => Promise<unknown>;
-            };
-          }
-        ).__TAURI_INTERNALS__;
-        if (!internals?.invoke) return;
-        const result = await internals.invoke("api_request", {
-          connection: window.wbServerConnection,
-          request: { method: "GET", path: "/api/plugins", body: null },
-        });
-        const envelope = result as { data?: { adminPanels?: string[] } } | null;
-        const list = envelope?.data?.adminPanels;
-        if (!cancelled && Array.isArray(list)) setPanels(new Set(list));
+        const path = cachedAdminPanelsRev
+          ? `/api/plugins?scope=admin&rev=${encodeURIComponent(cachedAdminPanelsRev)}`
+          : "/api/plugins?scope=admin";
+        const data = await pluginsApi<{
+          unchanged?: boolean;
+          revision?: string;
+          adminPanels?: string[];
+        }>("GET", path);
+        if (typeof data?.revision === "string" && data.revision) {
+          cachedAdminPanelsRev = data.revision;
+        }
+        cachedAdminPanelsAt = Date.now();
+        if (data?.unchanged && cachedAdminPanels) {
+          if (!cancelled) setPanels(cachedAdminPanels);
+          return;
+        }
+        if (Array.isArray(data?.adminPanels)) {
+          const next = new Set(data.adminPanels);
+          cachedAdminPanels = next;
+          if (!cancelled) setPanels(next);
+        }
       } catch {
         // 读不到按「没有面板」处理：隐藏比画一个空面板好
       }
@@ -2386,50 +2444,116 @@ function SettingsPage() {
    * 不沿用上次停留的分类 —— 手机上「上次看的那一页」没有上下文，列表更符合预期）。
    */
   const [mobileDetail, setMobileDetail] = React.useState(false);
+  const [searchQuery, setSearchQuery] = React.useState('')
+  const [searchActiveIndex, setSearchActiveIndex] = React.useState(0)
+  const [pendingTarget, setPendingTarget] = React.useState<{ entry: SettingsSearchEntry; seq: number } | null>(null)
+  const searching = searchQuery.trim().length > 0
+
+  const searchGroups = React.useMemo(
+    () => (searching ? searchSettings(searchQuery, { snap, adminPanels }, panesRef.current) : []),
+    [searching, searchQuery, snap, adminPanels],
+  )
+  const flatSearchItems = React.useMemo(
+    () => searchGroups.flatMap(group => group.items.map(item => item.entry)),
+    [searchGroups],
+  )
+
+  React.useEffect(() => {
+    setSearchActiveIndex(0)
+  }, [searchQuery])
+
+  React.useEffect(() => {
+    if (searching && panesRef.current) panesRef.current.scrollTop = 0
+  }, [searching, searchQuery])
 
   // 切换分类后把内容栏滚回顶部（旧实现是命令式写 scrollTop）：否则上一类的滚动位置会
   // 带到新分类上，打开「更新」却停在半截。scrollReset 每次 showCategory 都递增，
   // 于是「切回同一分类」（页面重入时 load → restoreCategory）同样会滚回顶部。
   React.useEffect(() => {
-    const panes = panesRef.current;
-    if (panes) panes.scrollTop = 0;
-  }, [snap.scrollReset]);
+    if (pendingTarget) return
+    const panes = panesRef.current
+    if (panes) panes.scrollTop = 0
+  }, [snap.scrollReset, pendingTarget])
 
-  const paneClass = (cat: string): string =>
-    snap.category === cat ? "settings-pane active" : "settings-pane";
-  const activeCategory =
-    CATEGORIES.find((item) => item.id === snap.category) || CATEGORIES[0];
+  // 搜索选中后切到对应分类并滚动高亮目标卡片；异步加载的分类（如「服务器」）短时间重试几次
+  React.useEffect(() => {
+    if (!pendingTarget || searching || snap.category !== pendingTarget.entry.category) return
+    let cancelled = false
+    let attempts = 0
+    let timer: number | null = null
+    const tryLocate = () => {
+      if (cancelled) return
+      attempts += 1
+      const allowFallback = attempts >= 8
+      if (scrollAndHighlightSetting(panesRef.current, pendingTarget.entry, allowFallback) || allowFallback) {
+        setPendingTarget(null)
+        return
+      }
+      timer = window.setTimeout(tryLocate, 80)
+    }
+    const raf = requestAnimationFrame(() => requestAnimationFrame(tryLocate))
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(raf)
+      if (timer !== null) window.clearTimeout(timer)
+    }
+  }, [pendingTarget, searching, snap.category])
+
+  function handleSelectSearch(entry: SettingsSearchEntry): void {
+    setSearchQuery('')
+    if (entry.pluginProvider !== undefined) {
+      setPendingTarget(null)
+      openPluginDetailsForProvider(entry.pluginProvider)
+      return
+    }
+    if (entry.aboutTab) setAboutTab(entry.aboutTab)
+    setPendingTarget(prev => ({ entry, seq: (prev?.seq ?? 0) + 1 }))
+    selectCategory(entry.category)
+    setMobileDetail(true)
+  }
+
+  const paneClass = (cat: string): string => (!searching && snap.category === cat ? 'settings-pane active' : 'settings-pane')
+  const activeCategory = CATEGORIES.find(item => item.id === snap.category) || CATEGORIES[0]
 
   return (
-    <div
-      className={mobileDetail ? "settings-layout is-detail" : "settings-layout"}
-    >
-      <NavList render={<nav />} className="settings-nav" id="settings-nav">
-        {CATEGORIES.map((item) => (
-          <NavItem
-            key={item.id}
-            active={snap.category === item.id}
-            className={
-              snap.category === item.id
-                ? "settings-nav-item active"
-                : "settings-nav-item"
-            }
-            data-cat={item.id}
-            icon={
-              <span
-                className="ico"
-                dangerouslySetInnerHTML={{ __html: iconHtml(item.icon, 17) }}
-              />
-            }
-            onClick={() => {
-              selectCategory(item.id);
-              setMobileDetail(true);
-            }}
-          >
-            {item.label}
-          </NavItem>
-        ))}
-      </NavList>
+    <div className={cn('settings-layout', mobileDetail && 'is-detail', searching && 'is-searching')}>
+      <div className='settings-rail'>
+        <SettingsSearchInput
+          value={searchQuery}
+          onChange={next => {
+            setSearchQuery(next)
+            if (next.trim()) setMobileDetail(false)
+          }}
+          onMove={delta => {
+            if (!flatSearchItems.length) return
+            setSearchActiveIndex(prev => (prev + delta + flatSearchItems.length) % flatSearchItems.length)
+          }}
+          onSubmit={() => {
+            const picked = flatSearchItems[searchActiveIndex] ?? flatSearchItems[0]
+            if (picked) handleSelectSearch(picked)
+          }}
+          onClear={() => setSearchQuery('')}
+        />
+        <NavList render={<nav />} className='settings-nav' id='settings-nav'>
+          {CATEGORIES.map(item => (
+            <NavItem
+              key={item.id}
+              active={!searching && snap.category === item.id}
+              className={!searching && snap.category === item.id ? 'settings-nav-item active' : 'settings-nav-item'}
+              data-cat={item.id}
+              icon={<span className='ico' dangerouslySetInnerHTML={{ __html: iconHtml(item.icon, 17) }} />}
+              onClick={() => {
+                setSearchQuery('')
+                setPendingTarget(null)
+                selectCategory(item.id)
+                setMobileDetail(true)
+              }}
+            >
+              {item.label}
+            </NavItem>
+          ))}
+        </NavList>
+      </div>
 
       {/* 二级页顶部返回栏：只在手机（≤767px）且已进入某一分类时显示，
           桌面由 CSS 排除。文案里的分类名跟着当前分类走，让用户知道自己在哪。
@@ -2452,20 +2576,20 @@ function SettingsPage() {
         <span className="settings-back-title">{activeCategory.label}</span>
       </div>
 
-      <div className="settings-panes" ref={panesRef}>
-        {hasServerSettings() && snap.category === "server" && (
-          <div className="settings-pane active" data-cat="server">
+      <div className='settings-panes' ref={panesRef}>
+        {hasServerSettings() && snap.category === 'server' && (
+          <div className={searching ? 'settings-pane' : 'settings-pane active'} data-cat='server'>
             <DesktopServers />
           </div>
         )}
-        <div className={paneClass("general")} data-cat="general">
+        <div className={paneClass('general')} data-cat='general'>
           <GeneralPane snap={snap} />
         </div>
         {/* AI 助手的配置已搬到助手页自己的「助手设置」抽屉
             （assistant-settings-drawer.tsx）—— 换模型 / 调工具都是聊天当中会做的
             事，留在设置页意味着每次都要离开对话再切回来。 */}
         <div className={paneClass("display")} data-cat="display">
-          <DisplayPane />
+          <DisplayPane snap={snap} />
         </div>
         <div className={paneClass("gateway")} data-cat="gateway">
           {!target() && <NetworkAccessPanel snap={snap} />}
@@ -2478,12 +2602,6 @@ function SettingsPage() {
             active={snap.category === "gateway"}
           />
           <GatewayPane snap={snap} panels={adminPanels} />
-        </div>
-        <div className={paneClass("providers")} data-cat="providers">
-          <ProviderSettingsPane
-            active={snap.category === "providers"}
-            onOpenDetail={() => setMobileDetail(true)}
-          />
         </div>
         <div className={paneClass("timeout")} data-cat="timeout">
           <TimeoutPane snap={snap} />
@@ -2519,7 +2637,16 @@ function SettingsPage() {
           React 对没有 children 的宿主元素不会去动它的 DOM 子树，那个岛的渲染结果才留得住。
           显隐照旧：className 上的 active 由本文件按当前分类切。
         */}
-        <div className={paneClass("about")} data-cat="about" />
+        <div className={paneClass('about')} data-cat='about' />
+        {searching ? (
+          <SettingsSearchResults
+            query={searchQuery}
+            groups={searchGroups}
+            activeIndex={searchActiveIndex}
+            onHoverIndex={setSearchActiveIndex}
+            onSelect={handleSelectSearch}
+          />
+        ) : null}
       </div>
 
       <RetentionConfirmDialog confirm={snap.retentionConfirm} />

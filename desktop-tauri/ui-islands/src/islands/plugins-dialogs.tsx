@@ -8,7 +8,8 @@ import { PluginSettingsDialog, type PluginSettingsPaneId } from './plugins-setti
 import { PluginInstallHistory, storeSourceLabel } from './plugins-cards'
 import { api, bridge, errorMessage, pluginDescription, pluginName } from './plugins-shared'
 import { UnifiedPluginInstallDialog, type PluginFileInstallModel, type UnifiedInstallTab } from './plugins-file-install'
-import { PluginDetailsDialog, type PluginDetailsPane } from '../../../ui-shared/plugins-details'
+import type { UnifiedInstallTarget } from '../../../ui-shared/plugins-unified-install'
+import { PluginDetailsDialog, PluginOriginsList, type PluginDetailsPane } from '../../../ui-shared/plugins-details'
 import { PluginInstallButton } from '../../../ui-shared/plugins-store'
 import { PluginBatchDialog } from '../../../ui-shared/plugins-batch-view'
 import { PluginMissingDialog } from '../../../ui-shared/plugins-missing'
@@ -20,6 +21,7 @@ import type { HiddenAccountProvider, ScriptOperation } from '../../../ui-shared/
 import type { PackSummary, PluginMutation, PluginOperation, PluginUpdate, PluginsPayload, StorePlugin } from './plugins-types'
 import { PluginDiagnostics } from './plugins-page-tools'
 import { openExternal } from './update-shared'
+import { resolvePluginIconSrc } from '../../../ui-shared/provider-icons'
 import { t } from '../i18n'
 
 type MissingPluginsState = {
@@ -35,10 +37,15 @@ export function PluginsPageDialogs({
   updatesById,
   storeById,
   locked,
+  checking,
   maxPackBytes,
   fileInstall,
   installTab,
   installTabRequest,
+  installTarget,
+  onInstallTargetChange,
+  remoteServerName,
+  installRequest,
   onStartedThirdParty,
   onTaskPluginInstalled,
   onCollectorInstalled,
@@ -64,14 +71,14 @@ export function PluginsPageDialogs({
   detailsPane,
   onClosePackSettings,
   onMutation,
-  onStartPack,
-  onPrepareThirdParty,
+  onUpdatePack,
   notes,
   onSetNotes,
   confirmRemove,
   onSetConfirmRemove,
   scriptDialogs,
   thirdPartyDialogs,
+  resolveIcon,
   onForceLoad,
   onSynchronize,
   onSetPayload,
@@ -83,10 +90,15 @@ export function PluginsPageDialogs({
   updatesById: Map<string, PluginUpdate>
   storeById: Map<string, StorePlugin>
   locked: boolean
+  checking: boolean
   maxPackBytes: number
   fileInstall: PluginFileInstallModel
   installTab: UnifiedInstallTab
   installTabRequest: number
+  installTarget?: UnifiedInstallTarget
+  onInstallTargetChange?: (next: UnifiedInstallTarget) => void
+  remoteServerName?: string
+  installRequest?: PluginRequest
   onStartedThirdParty: (operation: PluginOperation) => void
   onTaskPluginInstalled: () => Promise<void> | void
   onCollectorInstalled: () => Promise<void> | void
@@ -112,14 +124,14 @@ export function PluginsPageDialogs({
   detailsPane: PluginDetailsPane
   onClosePackSettings: () => void
   onMutation: (key: string, path: string, body: unknown) => Promise<void>
-  onStartPack: (id: string, update: boolean) => Promise<void>
-  onPrepareThirdParty: (input: { sourceKind: 'community_wasm'; id: string } | { sourceKind: 'custom_source'; id: string; sourceId: string }) => void
+  onUpdatePack: (id: string) => void
   notes: PluginNotes | null
   onSetNotes: (next: PluginNotes | null) => void
   confirmRemove: PackSummary | null
   onSetConfirmRemove: (next: PackSummary | null) => void
   scriptDialogs: React.ReactNode
   thirdPartyDialogs: React.ReactNode
+  resolveIcon: (path: string) => string
   onForceLoad: () => Promise<void>
   onSynchronize: (result: PluginMutation) => Promise<void>
   onSetPayload: React.Dispatch<React.SetStateAction<PluginsPayload | null>>
@@ -131,9 +143,12 @@ export function PluginsPageDialogs({
       fileModel={fileInstall}
       initialTab={installTab}
       tabRequest={installTabRequest}
+      installTarget={installTarget}
+      onInstallTargetChange={onInstallTargetChange}
+      remoteServerName={remoteServerName}
       maxPackBytes={maxPackBytes}
-      request={api}
-      scripts={payload?.scripts}
+      request={installRequest || api}
+      scripts={installTarget === 'client' ? null : payload?.scripts}
       disabled={locked}
       onStartedThirdParty={onStartedThirdParty}
       onTaskPluginInstalled={onTaskPluginInstalled}
@@ -144,7 +159,7 @@ export function PluginsPageDialogs({
       onOpenLocalDirect={() => {
         fileInstall.close()
         bridge().wbApp?.showPage?.('agent')
-        window.wbAgentPanel?.openLocalDirect?.()
+        window.wbAgentPanel?.openLocalDirect?.(installTarget === 'client' ? 'client' : 'server')
       }}
       onOpenExternal={openExternal}
       t={t}
@@ -168,7 +183,7 @@ export function PluginsPageDialogs({
             if (finalOp.error || finalOp.stage === 'failed') throw new Error(finalOp.error || t('插件操作失败'))
           }
           refreshPluginStartup()
-          const next = await api<PluginsPayload>('GET', '/api/plugins')
+          const next = await api<PluginsPayload>('GET', '/api/plugins?scope=installed&icons=url')
           onUpdateRevision(typeof next.revision === 'string' ? next.revision : '')
           onSetPayload(next)
           await onSynchronize(next)
@@ -208,7 +223,7 @@ export function PluginsPageDialogs({
         version={detailsItem.version}
         sourceLabel={storeSourceLabel(detailsItem)}
         downloads={detailsItem.downloads}
-        icon={detailsItem.icon}
+        icon={resolvePluginIconSrc(detailsItem.icon, resolveIcon)}
         artwork={detailsItem.id === 'agent2api-web-providers' ? 'web' : 'providers'}
         t={t}
         onClose={onCloseDetails}
@@ -219,28 +234,45 @@ export function PluginsPageDialogs({
               {detailsItem.homepage ? (
                 <button
                   type='button'
-                  className='cursor-pointer border-0 bg-transparent p-0 text-xs text-primary underline-offset-2 hover:underline'
+                  className='cursor-pointer border-0 bg-transparent p-0 font-mono text-xs text-primary underline-offset-2 hover:underline'
                   onClick={() => openExternal(detailsItem.homepage!)}
                 >
                   {detailsItem.repository}
                 </button>
-              ) : <span>{detailsItem.repository}</span>}
+              ) : <span className='font-mono text-foreground'>{detailsItem.repository}</span>}
             </div>
           ) : null}
           {detailsItem.origins && detailsItem.origins.length > 0 ? (
-            <div className='flex flex-col gap-1'>
-              <div className='font-medium text-foreground'>{t('声明联网域名')}</div>
-              <div className='flex flex-wrap gap-1'>
-                {detailsItem.origins.map(origin => (
-                  <span key={origin} className='rounded border border-hairline bg-surface px-1.5 py-0.5 font-mono text-[11px] text-subtle'>{origin}</span>
-                ))}
-              </div>
-            </div>
+            <PluginOriginsList origins={detailsItem.origins} t={t} />
           ) : null}
-          <PluginInstallHistory operation={operations.find(operation => operation.id === detailsItem.id)} />
           {detailsItem.error ? <div className='text-warning'>{errorMessage(detailsItem.reason)}</div>
             : detailsItem.version && !detailsInstallable ? <p className='m-0 text-warning'>{t('当前平台暂无包')}</p> : null}
         </div>}
+        settings={(() => {
+          const historyOp = operations.find(operation => operation.id === detailsItem.id)
+          const notePreview = (detailsItem.notes || '').trim()
+          const showHistory = Boolean(historyOp && !historyOp.active && (historyOp.done || historyOp.stage === 'failed' || historyOp.error || historyOp.hostError))
+          if (!notePreview && !showHistory) return undefined
+          return (
+            <div className='shrink-0 divide-y divide-hairline overflow-hidden rounded-md border border-border bg-surface-inset'>
+              {notePreview ? (
+                <div className='flex flex-col gap-1.5 px-3.5 py-3'>
+                  <div className='text-[13px] font-semibold text-foreground'>
+                    {detailsItem.version ? `v${detailsItem.version} · ${t('更新日志')}` : t('更新日志')}
+                  </div>
+                  <p className='m-0 line-clamp-6 whitespace-pre-wrap break-words text-[12px] leading-relaxed text-subtle'>
+                    {notePreview}
+                  </p>
+                </div>
+              ) : null}
+              {showHistory ? (
+                <div className='px-3.5 py-3'>
+                  <PluginInstallHistory operation={historyOp} />
+                </div>
+              ) : null}
+            </div>
+          )
+        })()}
         aboutActions={detailsItem.version ? (
           <Button variant='link' size='sm' onClick={() => {
             onCloseDetails()
@@ -271,23 +303,15 @@ export function PluginsPageDialogs({
         update={updatesById.get(settingsPack.id)}
         operation={settingsOperation}
         disabled={locked || settingsOperation?.active === true}
+        checking={checking}
+        resolveIcon={resolveIcon}
         onClose={onClosePackSettings}
         onEnabled={enabled => void onMutation(`enable:${settingsPack.id}`, '/api/plugins/enable', { id: settingsPack.id, enabled })}
         onProvider={(provider, enabled) => void onMutation(`provider:${provider.id}`, '/api/plugins/provider', {
           id: settingsPack.id, provider: provider.id, enabled,
         })}
-        onUpdate={() => {
-          const update = updatesById.get(settingsPack.id)
-          if (update?.sourceKind === 'community_wasm') {
-            onClosePackSettings()
-            onPrepareThirdParty({ sourceKind: 'community_wasm', id: settingsPack.id })
-          } else if (update?.sourceKind === 'custom_source' && update.sourceId) {
-            onClosePackSettings()
-            onPrepareThirdParty({ sourceKind: 'custom_source', id: settingsPack.id, sourceId: update.sourceId })
-          } else {
-            void onStartPack(settingsPack.id, true)
-          }
-        }}
+        onUpdate={() => onUpdatePack(settingsPack.id)}
+        onCheck={() => { void onCheck() }}
         onReload={async () => { await api('POST', '/api/plugins/reload', { id: settingsPack.id }); await onForceLoad() }}
         onNotes={() => {
           const update = updatesById.get(settingsPack.id)

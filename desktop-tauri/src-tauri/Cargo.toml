@@ -1,6 +1,6 @@
 [package]
 name = "workbuddy-proxy-desktop"
-version = "3.6.2-beta.2"
+version = "3.6.3"
 description = "Agent2API 桌面端 — AI 路由网关与 Agent 客户端接管"
 authors = ["Agent2API"]
 edition = "2021"
@@ -9,6 +9,8 @@ edition = "2021"
 # 会让「照着 rust-version 装旧工具链」的构建直接失败。
 rust-version = "1.90"
 license = "AGPL-3.0-only"
+# workspace 拆出 server/ 后有两个 bin，显式指定桌面端为默认入口，避免 `tauri dev` / 裸 `cargo run` 报歧义。
+default-run = "workbuddy-proxy-desktop"
 repository = "https://github.com/aimod-cc/Agent2API"
 homepage = "https://github.com/aimod-cc/Agent2API"
 
@@ -68,7 +70,8 @@ axum = "0.8"
 # 打包与交叉编译都没有额外平台负担。
 # socks：账号出网代理支持 socks5（切片 3）—— 没有它 `http://` 之外的代理
 # URI 会被 reqwest 拒绝（unknown proxy scheme），自定义 socks5 出口直接不可用。
-reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "stream", "rustls-tls", "socks"] }
+# gzip：远端连接云服务器时启用自动压缩/解压，避免 JSON 响应按原体积传输占满带宽。
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "stream", "rustls-tls", "socks", "gzip"] }
 # 远端备份在所选目录内暂存，传输完整后才覆盖目标文件。
 tempfile = "3"
 # 请求体去重键（后续切片：转发链路）

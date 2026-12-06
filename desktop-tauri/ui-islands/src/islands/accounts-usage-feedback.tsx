@@ -12,7 +12,8 @@ import {
 } from './accounts-usage-cache'
 import { usageQueuePositionOf } from './accounts-usage-tasks'
 import {
-  usageCompactAgeText, usageFailureMessage, usageRouteText, usageStopText,
+  isUsageVerificationRequiredCode, usageCompactAgeText, usageFailureMessage,
+  usageQueryNoticeOf, usageRouteText, usageStopText,
   type UsageQueryRow,
 } from '../../../ui-shared/usage-query-state'
 import { usageTaskPending, type UsageQueryTask } from '../../../ui-shared/usage-query-task'
@@ -21,6 +22,9 @@ import '../styles/accounts-usage-feedback.css'
 
 /** 落地确认态保持时长（ms）：足够看清结果，随后自然回归安静状态 */
 export const USAGE_SETTLED_FLASH_MS = 4500
+
+/** 按钮内完成绿勾/短提示保持时长（ms）：确认即可，随后回归原按钮文案 */
+export const USAGE_BUTTON_FLASH_MS = 1800
 
 /* ─── 共享轻量级快速时钟（仅在有查询进行中或 4.5s 落地提示期内启动 250ms 节拍，静止时零定时器） ─── */
 
@@ -62,6 +66,15 @@ export function useUsageLiveClock(fast: boolean): number {
 }
 
 /* ─── 图标（极简内联描边 SVG，跟随 currentColor） ─── */
+
+export function CheckMarkSmallIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox='0 0 16 16' fill='none' stroke='currentColor' strokeWidth='2.1'
+      strokeLinecap='round' strokeLinejoin='round' aria-hidden='true' className='shrink-0'>
+      <path d='m3.4 8.3 3 3 6.2-6.6' />
+    </svg>
+  )
+}
 
 export function CheckCircleSmallIcon({ size = 11 }: { size?: number }) {
   return (
@@ -159,13 +172,18 @@ export function useUsageFeedbackState(account: AccountRecord, onRetry: () => voi
   const failure = usageFailureOf(entry)
   const settlement = usageSettlementOf(account.id)
 
+  const hasStoredReading = Boolean(entry && typeof entry === 'object' && (!failure || entry.lastUsage))
+  const silentAuto = !starting && Boolean(task && task.manual === false) && hasStoredReading
+
   const phase: UsageFeedbackPhase = starting
     ? 'starting'
-    : task?.status === 'running'
-      ? 'running'
-      : task?.status === 'queued'
-        ? 'queued'
-        : 'idle'
+    : silentAuto
+      ? 'idle'
+      : task?.status === 'running'
+        ? 'running'
+        : task?.status === 'queued'
+          ? 'queued'
+          : 'idle'
 
   const needsFastClock = phase === 'running' || phase === 'starting'
     || Boolean(settlement && Date.now() - settlement.settledAt < USAGE_SETTLED_FLASH_MS + 350)
@@ -219,18 +237,7 @@ export function useUsageFeedbackState(account: AccountRecord, onRetry: () => voi
   }
 }
 
-/* ─── 失败诊断弹层（单行右侧独立分栏 / 分窗口底部共用） ─── */
-
-export function UsageFailurePopover({
-  feedback,
-  variant,
-  hasReading,
-}: {
-  feedback: UsageFeedbackState
-  variant: 'segment' | 'window-foot'
-  hasReading: boolean
-}) {
-  const [open, setOpen] = React.useState(false)
+function extractDiagFacts(feedback: UsageFeedbackState, fallbackMessage: string) {
   const row = feedback.row
   const task = feedback.task
   const diagnostics = row?.diagnostics ?? task?.diagnostics ?? null
@@ -239,9 +246,7 @@ export function UsageFailurePopover({
     ? usageFailureMessage(row, t)
     : task?.error
       ? usageFailureMessage(task, t)
-      : feedback.isTimeout
-        ? t('查询超时，可重新查询')
-        : t('余额查询失败')
+      : fallbackMessage
   const stopNote = usageStopText(diagnostics, t)
   const route = lastRequest ? usageRouteText(lastRequest.route, lastRequest.proxy, t) : ''
   const endpoint = lastRequest?.url ? String(lastRequest.url) : ''
@@ -252,52 +257,75 @@ export function UsageFailurePopover({
       : 0)
   const code = row?.code ?? task?.code
   const attemptAt = feedback.attemptAt
-  const failedAgo = attemptAt ? usageCompactAgeText(attemptAt, t, feedback.now) : ''
-  const shortLabel = feedback.isTimeout
-    ? (failedAgo ? t('超时 · {ago}', { ago: failedAgo }) : t('超时'))
-    : (failedAgo ? t('失败 · {ago}', { ago: failedAgo }) : t('失败'))
+  const ageText = attemptAt ? usageCompactAgeText(attemptAt, t, feedback.now) : ''
+  return { message, stopNote, route, endpoint, durationMs, code, attemptAt, ageText }
+}
 
+function noticeFooterHint(code: unknown): string {
+  if (isUsageVerificationRequiredCode(code)) return t('完成官方验证后可重试')
+  if (code === 'antigravity_eligibility') return t('调整账号地区或代理后可重试')
+  if (code === 'antigravity_scope_relogin') return t('重新登录账号后可重试')
+  return t('处理完成后可重试')
+}
+
+function UsageDiagPopoverBody({
+  tone,
+  titleText,
+  code,
+  message,
+  stopNote,
+  attemptAt,
+  ageText,
+  route,
+  durationMs,
+  endpoint,
+  hasReading,
+  lastSuccessAt,
+  footerHint,
+  onRetry,
+}: {
+  tone: 'danger' | 'warn' | 'muted'
+  titleText: string
+  code: unknown
+  message: string
+  stopNote: string
+  attemptAt: number
+  ageText: string
+  route: string
+  durationMs: number
+  endpoint: string
+  hasReading: boolean
+  lastSuccessAt: number
+  footerHint: string
+  onRetry: () => void
+}) {
+  const badgeVariant = tone === 'danger' ? 'destructive' : tone === 'warn' ? 'warning' : 'secondary'
+  const toneClass = tone === 'warn' ? 'is-warn' : tone === 'muted' ? 'is-muted' : ''
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        render={
-          <button
-            type='button'
-            className={
-              variant === 'segment'
-                ? cn('uq-pill-fail-seg', feedback.flashErr && 'is-fresh')
-                : cn('uq-win-fail-btn', feedback.flashErr && 'is-fresh')
-            }
-            title={t('点击查看失败原因：{message}', { message })}
-          />
-        }
-      >
-        <AlertCircleSmallIcon size={variant === 'segment' ? 11 : 10} />
-        <span>{shortLabel}</span>
-      </PopoverTrigger>
-      <PopoverContent align='center' sideOffset={6} className='uq-diag-pop'>
-        <PopoverHeader className='p-0'>
-          <div className='uq-diag-head'>
-            <PopoverTitle className='uq-diag-title'>
-              <AlertCircleSmallIcon size={13} />
-              <span>{feedback.isTimeout ? t('余额查询超时') : t('余额查询失败')}</span>
-            </PopoverTitle>
-            {code !== null && code !== undefined && String(code) !== '' ? (
-              <Badge variant='destructive' shape='tag'>{String(code)}</Badge>
-            ) : null}
-          </div>
-        </PopoverHeader>
-
-        <div className='uq-diag-summary'>
-          {message}
-          {stopNote ? <div className='mt-1 text-[11px] text-subtle'>{stopNote}</div> : null}
+    <PopoverContent align='center' sideOffset={6} className='uq-diag-pop'>
+      <PopoverHeader className='p-0'>
+        <div className='uq-diag-head'>
+          <PopoverTitle className={cn('uq-diag-title', toneClass)}>
+            {tone === 'warn' ? <WarnSmallIcon /> : <AlertCircleSmallIcon size={13} />}
+            <span>{titleText}</span>
+          </PopoverTitle>
+          {code !== null && code !== undefined && String(code) !== '' ? (
+            <Badge variant={badgeVariant} shape='tag'>{String(code)}</Badge>
+          ) : null}
         </div>
+      </PopoverHeader>
 
+      <div className={cn('uq-diag-summary', toneClass)}>
+        {message}
+        {stopNote ? <div className='mt-1 text-[11px] text-subtle'>{stopNote}</div> : null}
+      </div>
+
+      {(attemptAt || route || durationMs > 0 || endpoint || (hasReading && lastSuccessAt)) ? (
         <dl className='uq-diag-kv'>
           {attemptAt ? (
             <>
               <dt>{t('本次尝试')}</dt>
-              <dd>{t('{time}（{ago}）', { time: formatTime(attemptAt), ago: failedAgo || t('刚刚') })}</dd>
+              <dd>{t('{time}（{ago}）', { time: formatTime(attemptAt), ago: ageText || t('刚刚') })}</dd>
             </>
           ) : null}
           {route ? (
@@ -318,31 +346,133 @@ export function UsageFailurePopover({
               <dd>{endpoint}</dd>
             </>
           ) : null}
-          {hasReading && feedback.lastSuccessAt ? (
+          {hasReading && lastSuccessAt ? (
             <>
               <dt>{t('历史读数')}</dt>
-              <dd>{t('{time}（保留显示，未被清空）', { time: formatTime(feedback.lastSuccessAt) })}</dd>
+              <dd>{t('{time}（保留显示，未被清空）', { time: formatTime(lastSuccessAt) })}</dd>
             </>
           ) : null}
         </dl>
+      ) : null}
 
-        <div className='uq-diag-foot'>
-          <span className='text-[11px] text-subtle'>
-            {hasReading ? t('左侧余额仍可点击查看历史明细') : t('可检查代理或凭证后重试')}
-          </span>
-          <Button
+      <div className='uq-diag-foot'>
+        <span className='text-[11px] text-subtle'>{footerHint}</span>
+        <Button type='button' size='xs' variant='default' onClick={onRetry}>
+          {t('立即重试')}
+        </Button>
+      </div>
+    </PopoverContent>
+  )
+}
+
+/* ─── 失败诊断弹层（单行右侧独立分栏 / 分窗口底部共用） ─── */
+
+export function UsageFailurePopover({
+  feedback,
+  variant,
+  hasReading,
+}: {
+  feedback: UsageFeedbackState
+  variant: 'segment' | 'window-foot'
+  hasReading: boolean
+}) {
+  const [open, setOpen] = React.useState(false)
+  const fallback = feedback.isTimeout ? t('查询超时，可重新查询') : t('余额查询失败')
+  const { message, stopNote, route, endpoint, durationMs, code, attemptAt, ageText } = extractDiagFacts(feedback, fallback)
+  const shortLabel = feedback.isTimeout
+    ? (ageText ? t('超时 · {ago}', { ago: ageText }) : t('超时'))
+    : (ageText ? t('失败 · {ago}', { ago: ageText }) : t('失败'))
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <button
             type='button'
-            size='xs'
-            variant='default'
-            onClick={() => {
-              setOpen(false)
-              feedback.onRetry()
-            }}
-          >
-            {t('立即重试')}
-          </Button>
-        </div>
-      </PopoverContent>
+            className={
+              variant === 'segment'
+                ? cn('uq-pill-fail-seg', feedback.flashErr && 'is-fresh')
+                : cn('uq-win-fail-btn', feedback.flashErr && 'is-fresh')
+            }
+            title={t('点击查看失败原因：{message}', { message })}
+          />
+        }
+      >
+        <AlertCircleSmallIcon size={variant === 'segment' ? 11 : 10} />
+        <span>{shortLabel}</span>
+      </PopoverTrigger>
+      <UsageDiagPopoverBody
+        tone='danger'
+        titleText={feedback.isTimeout ? t('余额查询超时') : t('余额查询失败')}
+        code={code}
+        message={message}
+        stopNote={stopNote}
+        attemptAt={attemptAt}
+        ageText={ageText}
+        route={route}
+        durationMs={durationMs}
+        endpoint={endpoint}
+        hasReading={hasReading}
+        lastSuccessAt={feedback.lastSuccessAt}
+        footerHint={hasReading ? t('左侧余额仍可点击查看历史明细') : t('可检查代理或凭证后重试')}
+        onRetry={() => {
+          setOpen(false)
+          feedback.onRetry()
+        }}
+      />
+    </Popover>
+  )
+}
+
+/* ─── 非失败提示弹层（待验证 / 资格受限 / 需重登 / 待授权 / 需直连等） ─── */
+
+function UsageNoticePopover({
+  text,
+  kind,
+  fallbackMessage,
+  feedback,
+}: {
+  text: string
+  kind: string
+  fallbackMessage: string
+  feedback: UsageFeedbackState
+}) {
+  const [open, setOpen] = React.useState(false)
+  const { message, stopNote, route, endpoint, durationMs, code, attemptAt, ageText } = extractDiagFacts(feedback, fallbackMessage || text)
+  const tone: 'warn' | 'muted' = kind === 'warn' ? 'warn' : 'muted'
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <button
+            type='button'
+            className={cn('uq-empty-inner uq-empty-btn', kind === 'warn' && 'is-warn')}
+            title={t('点击查看说明：{message}', { message })}
+          />
+        }
+      >
+        <span>{text}</span>
+      </PopoverTrigger>
+      <UsageDiagPopoverBody
+        tone={tone}
+        titleText={text}
+        code={code}
+        message={message}
+        stopNote={stopNote}
+        attemptAt={attemptAt}
+        ageText={ageText}
+        route={route}
+        durationMs={durationMs}
+        endpoint={endpoint}
+        hasReading={false}
+        lastSuccessAt={0}
+        footerHint={noticeFooterHint(code)}
+        onRetry={() => {
+          setOpen(false)
+          feedback.onRetry()
+        }}
+      />
     </Popover>
   )
 }
@@ -438,18 +568,8 @@ export function UsageInlineRightStatus({
       </>
     )
   }
-  const age = feedback.lastSuccessAt ? usageCompactAgeText(feedback.lastSuccessAt, t, feedback.now) : ''
-  if (!age && !showCaret) return null
-  if (!age) return showCaret ? <span className='uq-pill-caret' aria-hidden='true'>▾</span> : null
-  return (
-    <>
-      {sep}
-      <span className='uq-pill-status'>
-        <span>{age}</span>
-        {showCaret ? <span className='uq-pill-caret' aria-hidden='true'>▾</span> : null}
-      </span>
-    </>
-  )
+  // 静息态不在列表主界面常驻显示「xx 秒前」以免持续跳动；精确核对时间保留在悬停提示与明细弹层底部。
+  return showCaret ? <span className='uq-pill-caret' aria-hidden='true'>▾</span> : null
 }
 
 /** 余额变化差额徽标（仅在刚更新且拿到有效差额时短暂亮出） */
@@ -468,6 +588,7 @@ export function UsagePlainInlinePill({
   title,
   empty,
   noQuota = false,
+  notice = false,
   feedback,
 }: {
   text: string
@@ -475,62 +596,70 @@ export function UsagePlainInlinePill({
   title: string
   empty: boolean
   noQuota?: boolean
+  notice?: boolean
   feedback: UsageFeedbackState
 }) {
   const isRunning = feedback.phase === 'running' || feedback.phase === 'starting'
   const isQueued = feedback.phase === 'queued'
 
   if (empty) {
+    const idleNotice = notice && !isRunning && !isQueued && !feedback.hasFailure && !feedback.configChanged && !feedback.cancelled
     const emptyToneClass = !isRunning && !isQueued && !feedback.hasFailure && !feedback.configChanged && !feedback.cancelled
       ? (kind === 'warn' ? 'is-warn-pill' : kind === 'bad' ? 'is-bad-pill' : '')
       : ''
     return (
       <div
         className={cn(
-          'uq-pill-shell is-empty is-readonly',
+          'uq-pill-shell is-empty',
+          !idleNotice && 'is-readonly',
+          idleNotice && 'is-clickable',
           emptyToneClass,
           isRunning && 'is-running',
           isQueued && 'is-queued',
           feedback.hasFailure && 'is-failed',
           feedback.flashErr && 'is-flash-err',
         )}
-        title={title}
+        title={idleNotice ? undefined : title}
       >
-        <div
-          className={cn(
-            'uq-empty-inner',
-            isRunning && 'is-running',
-            isQueued && 'is-queued',
-            !isRunning && !isQueued && kind === 'warn' && 'is-warn',
-            !isRunning && !isQueued && kind === 'bad' && 'is-bad',
-          )}
-        >
-          {isRunning ? (
-            <>
-              <Spinner className='size-3' />
-              <span>
-                {feedback.phase === 'starting'
-                  ? t('正在启动查询…')
-                  : t('正在查询余额… {sec}s', { sec: feedback.elapsedSeconds.toFixed(1) })}
-              </span>
-            </>
-          ) : isQueued ? (
-            <>
-              <ClockSmallIcon size={11} />
-              <span>
-                {feedback.queuePosition
-                  ? t('排队中 · 前方 {n} 个', { n: feedback.queuePosition })
-                  : t('排队等待查询…')}
-              </span>
-            </>
-          ) : feedback.configChanged ? (
-            <span>{t('配置已变更，请重查')}</span>
-          ) : feedback.cancelled ? (
-            <span>{t('已取消查询')}</span>
-          ) : (
-            <span>{text}</span>
-          )}
-        </div>
+        {idleNotice ? (
+          <UsageNoticePopover text={text} kind={kind} fallbackMessage={title} feedback={feedback} />
+        ) : (
+          <div
+            className={cn(
+              'uq-empty-inner',
+              isRunning && 'is-running',
+              isQueued && 'is-queued',
+              !isRunning && !isQueued && kind === 'warn' && 'is-warn',
+              !isRunning && !isQueued && kind === 'bad' && 'is-bad',
+            )}
+          >
+            {isRunning ? (
+              <>
+                <Spinner className='size-3' />
+                <span>
+                  {feedback.phase === 'starting'
+                    ? t('正在启动查询…')
+                    : t('正在查询余额… {sec}s', { sec: feedback.elapsedSeconds.toFixed(1) })}
+                </span>
+              </>
+            ) : isQueued ? (
+              <>
+                <ClockSmallIcon size={11} />
+                <span>
+                  {feedback.queuePosition
+                    ? t('排队中 · 前方 {n} 个', { n: feedback.queuePosition })
+                    : t('排队等待查询…')}
+                </span>
+              </>
+            ) : feedback.configChanged ? (
+              <span>{t('配置已变更，请重查')}</span>
+            ) : feedback.cancelled ? (
+              <span>{t('已取消查询')}</span>
+            ) : (
+              <span>{text}</span>
+            )}
+          </div>
+        )}
         {feedback.hasFailure ? (
           <UsageFailurePopover feedback={feedback} variant='segment' hasReading={false} />
         ) : null}
@@ -543,8 +672,11 @@ export function UsagePlainInlinePill({
     )
   }
 
+  const fullTitle = feedback.lastSuccessAt
+    ? [title, t('上次成功查询：{time}', { time: formatTime(feedback.lastSuccessAt) })].filter(Boolean).join('\n')
+    : title
+
   if (noQuota) {
-    const age = feedback.lastSuccessAt ? usageCompactAgeText(feedback.lastSuccessAt, t, feedback.now) : ''
     const statusLabel = isRunning
       ? (feedback.phase === 'starting' ? t('启动中…') : t('查询中 {sec}s', { sec: feedback.elapsedSeconds.toFixed(1) }))
       : isQueued
@@ -559,7 +691,7 @@ export function UsagePlainInlinePill({
                 ? t('刚刚更新')
                 : feedback.flashOk && feedback.settlement?.outcome === 'unchanged'
                   ? t('已核对 · 未变')
-                  : age
+                  : ''
     const statusToneClass = isRunning
       ? 'is-running'
       : isQueued
@@ -580,7 +712,7 @@ export function UsagePlainInlinePill({
           feedback.flashOk && 'is-flash-ok',
           feedback.flashErr && 'is-flash-err',
         )}
-        title={title}
+        title={fullTitle}
       >
         <div className='uq-pill-main is-no-quota'>
           {isRunning ? <Spinner className='size-3 text-primary' /> : isQueued ? <ClockSmallIcon size={11} /> : <EmptyCircleSmallIcon size={11.5} />}
@@ -616,7 +748,7 @@ export function UsagePlainInlinePill({
         feedback.flashOk && 'is-flash-ok',
         feedback.flashErr && 'is-flash-err',
       )}
-      title={title}
+      title={fullTitle}
     >
       <div className='uq-pill-main'>
         <span className={cn('uq-pill-val', kind)}>{text}</span>
@@ -659,19 +791,20 @@ export function computeBatchMetrics(
   let queued = 0
   for (const [id, requestId] of batch.entries) {
     const task = tasks.get(id)
+    const row = usageRowOf(id)
+    const isNotice = Boolean(row?.requestId === requestId && row.error && usageQueryNoticeOf(row.code, t))
     if (task && task.requestId === requestId) {
       if (task.status === 'running') { running++; continue }
       if (task.status === 'queued') { queued++; continue }
-      if (task.status === 'success') { succeeded++; continue }
+      if (task.status === 'success' || (task.status === 'failed' && isNotice)) { succeeded++; continue }
       if (task.status === 'failed' || task.status === 'timeout') { failed++; continue }
       if (task.status === 'cancelled' || task.status === 'superseded' || task.status === 'config_changed') {
         cancelled++
         continue
       }
     }
-    const row = usageRowOf(id)
     if (row?.requestId === requestId) {
-      if (row.error) failed++
+      if (row.error && !isNotice) failed++
       else succeeded++
     } else if (task && usageTaskPending(task)) {
       if (task.status === 'running') running++

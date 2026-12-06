@@ -29,7 +29,10 @@
  */
 
 import { activeModelBindings, disableOtherModelBindings, normalizeModelBindingStates } from '../../../ui-shared/models-bindings'
-import { CAPABILITY_KEYS, normalizeCapabilities } from './model-capability'
+import {
+  CAPABILITY_KEYS, REASONING_LEVELS_KEY, normalizeCapabilities, normalizeReasoningLevels,
+  type CapabilityPatchValue,
+} from './model-capability'
 import { t } from '../i18n'
 
 /* ─── 对外数据类型（表格同形数据，models-page.tsx 也读这几个类型）────── */
@@ -47,6 +50,7 @@ export type ManageModel = {
   supports_image_editing?: boolean
   supports_embeddings?: boolean
   supports_rerank?: boolean
+  supports_decisions?: boolean
   output_modalities?: string[]
   enabled: boolean
   aliases: string[]
@@ -81,6 +85,8 @@ export type ManageModel = {
   reasoningFixedLevel?: unknown
   reasoningBindingSupported?: unknown
   reasoningSource?: unknown
+  modelsDevCanonical?: unknown
+  modelsDevLevelsProvider?: unknown
   /**
    * **可见性**：这个模型在官方客户端里是否会被列出。
    *
@@ -96,7 +102,7 @@ export type ManageModel = {
   upstreamStatus?: 'undeployed' | null
   /** 自定义提供商模型显式指定的协议（空串 / undefined = 跟随提供商默认或模板推导） */
   protocol?: string
-  /** 自定义提供商模型实际生效的协议（chat_completions / responses / anthropic / embeddings / rerank） */
+  /** 自定义提供商模型实际生效的协议（chat_completions / responses / anthropic / gemini / images / embeddings / rerank / decisions / systemone） */
   effectiveProtocol?: string
   /** 所属自定义提供商的默认协议 */
   providerProtocol?: string
@@ -152,6 +158,8 @@ export type CustomProviderModelRecord = {
   reasoningFixedLevel?: unknown
   reasoningBindingSupported?: unknown
   reasoningSource?: unknown
+  modelsDevCanonical?: unknown
+  modelsDevLevelsProvider?: unknown
   pricing?: import('./model-pricing').ModelPricingInfo | null
 }
 
@@ -171,8 +179,12 @@ export const CUSTOM_PROTOCOL_OPTIONS = [
   { value: 'chat_completions', label: 'OpenAI - Chat Completions', shortLabel: 'Chat Completions' },
   { value: 'responses', label: 'OpenAI - Responses', shortLabel: 'Responses' },
   { value: 'anthropic', label: 'Anthropic - Messages', shortLabel: 'Anthropic Messages' },
+  { value: 'gemini', label: 'Google - Gemini', shortLabel: 'Gemini' },
+  { value: 'images', label: 'OpenAI - Images (/images/generations)', shortLabel: 'Images' },
   { value: 'embeddings', label: 'OpenAI - Embeddings', shortLabel: 'Embeddings' },
   { value: 'rerank', label: 'Rerank (/rerank)', shortLabel: 'Rerank' },
+  { value: 'decisions', label: 'OpenAI - Decisions (/decisions)', shortLabel: 'Decisions' },
+  { value: 'systemone', label: 'System One (/systemone)', shortLabel: 'System One' },
 ] as const
 
 export type CustomProtocolValue = (typeof CUSTOM_PROTOCOL_OPTIONS)[number]['value']
@@ -188,6 +200,12 @@ export function customProtocolLabel(value: unknown, short = false): string {
   return short ? hit.shortLabel : hit.label
 }
 
+export function geminiVersionedBase(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, '').replace(/\/models$/i, '')
+  if (!trimmed) return ''
+  return /\/(?:v1beta|v1alpha|v1)$/i.test(trimmed) ? trimmed : `${trimmed}/v1beta`
+}
+
 /** 根据 Base URL 与协议拼接实际转发时的完整请求地址预览 */
 export function previewCustomEndpointUrl(baseUrl: unknown, protocol: unknown, urlSuffix: unknown = ''): string {
   const base = String(baseUrl ?? '').trim().replace(/\/+$/, '')
@@ -198,8 +216,16 @@ export function previewCustomEndpointUrl(baseUrl: unknown, protocol: unknown, ur
     const path = base.toLowerCase().endsWith('/v1') ? '/messages' : '/v1/messages'
     return `${base}${path}${suffix}`
   }
+  if (proto === 'gemini') {
+    const versioned = geminiVersionedBase(base)
+    return versioned ? `${versioned}/models/{model}:generateContent${suffix}` : ''
+  }
   if (proto === 'responses') {
     return `${base}/responses${suffix}`
+  }
+  if (proto === 'images') {
+    const cleanBase = base.replace(/\/images\/(?:generations|edits)$/i, '')
+    return `${cleanBase}/images/generations${suffix}`
   }
   if (proto === 'embeddings') {
     return `${base}/embeddings${suffix}`
@@ -207,7 +233,49 @@ export function previewCustomEndpointUrl(baseUrl: unknown, protocol: unknown, ur
   if (proto === 'rerank') {
     return `${base}/rerank${suffix}`
   }
+  if (proto === 'decisions') {
+    return base.toLowerCase().endsWith('/decisions') ? `${base}${suffix}` : `${base}/decisions${suffix}`
+  }
+  if (proto === 'systemone') {
+    const lower = base.toLowerCase()
+    if (lower.endsWith('/systemone')) return `${base}${suffix}`
+    if (/^https?:\/\/(?:[^/]+\.)?opencode\.ai\/(?:inference\/v1|zen\/go\/v1)$/i.test(base)) {
+      const origin = base.replace(/\/(?:inference\/v1|zen\/go\/v1)$/i, '')
+      return `${origin}/inference/systemone/v1/systemone${suffix}`
+    }
+    if (/^https?:\/\/(?:[^/]+\.)?volces\.com\/api\/(?:coding\/)?v3$/i.test(base)) {
+      return `${base.replace(/\/api\/(?:coding\/)?v3$/i, '/api/v1/systemone')}${suffix}`
+    }
+    return `${base}/systemone${suffix}`
+  }
   return `${base}/chat/completions${suffix}`
+}
+
+export function looksLikeDecisionModel(modelId: unknown): boolean {
+  const trimmed = String(modelId ?? '').trim()
+  if (!trimmed) return false
+  const bare = (trimmed.split('/').pop() || trimmed).toLowerCase()
+  if (!bare) return false
+  if (bare === 'jev' || bare.startsWith('jev-') || bare.startsWith('jev_') || bare.startsWith('jev.')) {
+    return true
+  }
+  return bare.split(/[-_.:]/).some(part => part === 'decision' || part === 'decisions' || part === 'systemone')
+}
+
+export function inferDecisionProtocol(
+  provider: CustomProviderRecord | null | undefined,
+  modelId: unknown,
+): CustomProtocolValue | undefined {
+  if (!looksLikeDecisionModel(modelId)) return undefined
+  const trimmed = String(modelId ?? '').trim()
+  const bare = (trimmed.split('/').pop() || trimmed).toLowerCase()
+  const preset = String(provider?.presetKey ?? '').trim().toLowerCase()
+  const base = String(provider?.baseUrl ?? '').trim().toLowerCase()
+  const isOpenAi = preset === 'openai' || base.includes('://api.openai.com')
+  if (isOpenAi || bare.split(/[-_.:]/).some(part => part === 'decisions')) {
+    return 'decisions'
+  }
+  return 'systemone'
 }
 
 export function looksLikeRerankModel(modelId: unknown): boolean {
@@ -252,16 +320,20 @@ export function inferOpencodeGoProtocol(
   return undefined
 }
 
-/** 针对 OpenCode Go 等多协议混合模板与嵌入模型命名，按模型 ID 推导默认协议 */
+/** 针对 OpenCode Go 等多协议混合模板与非对话专用模型命名，按模型 ID 推导默认协议 */
 export function inferPresetModelProtocol(
   provider: CustomProviderRecord | null | undefined,
   modelId: unknown,
 ): CustomProtocolValue | undefined {
   if (!provider) return undefined
+  const defaultProtocol = normalizeCustomProtocol(provider.protocol) || 'chat_completions'
+  if (defaultProtocol !== 'anthropic' && defaultProtocol !== 'gemini' && defaultProtocol !== 'images') {
+    const decision = inferDecisionProtocol(provider, modelId)
+    if (decision) return decision
+  }
   const opencode = inferOpencodeGoProtocol(provider, modelId)
   if (opencode) return opencode
-  const defaultProtocol = normalizeCustomProtocol(provider.protocol) || 'chat_completions'
-  if (defaultProtocol !== 'anthropic') {
+  if (defaultProtocol !== 'anthropic' && defaultProtocol !== 'gemini' && defaultProtocol !== 'images') {
     if (looksLikeRerankModel(modelId)) return 'rerank'
     if (looksLikeEmbeddingModel(modelId)) return 'embeddings'
   }
@@ -357,7 +429,7 @@ type DraftModel = {
   enabled: boolean
   reasoning: string
   protocol?: CustomProtocolValue
-  capabilities?: Record<string, number | boolean>
+  capabilities?: Record<string, number | boolean | string[]>
 }
 type DraftMapping = { alias: string; target: string; enabled: boolean; reasoning: string }
 
@@ -365,12 +437,17 @@ type DraftMapping = { alias: string; target: string; enabled: boolean; reasoning
  * 记录条目的能力位 → 可提交的稀疏对象（空表给 `undefined`：整表提交里不带
  * 这个键，与后端「空表不落键」的口径一致）。
  */
-function sparseCapabilities(value: unknown): Record<string, number | boolean> | undefined {
+function sparseCapabilities(value: unknown): Record<string, number | boolean | string[]> | undefined {
   const normalized = normalizeCapabilities(value)
-  const result: Record<string, number | boolean> = {}
+  const result: Record<string, number | boolean | string[]> = {}
   for (const key of CAPABILITY_KEYS) {
     const item = normalized[key]
     if (typeof item === 'number' || typeof item === 'boolean') result[key] = item
+  }
+  if (value && typeof value === 'object') {
+    const rawLevels = (value as Record<string, unknown>)[REASONING_LEVELS_KEY]
+    const levels = normalizeReasoningLevels(rawLevels)
+    if (levels !== null) result[REASONING_LEVELS_KEY] = levels
   }
   return Object.keys(result).length ? result : undefined
 }
@@ -447,13 +524,21 @@ export function buildView(id: string): { models: ManageModel[]; mappings: Manage
       provider: id,
       providerLabel: name,
       source: '',
-      kind: effectiveProtocol === 'embeddings'
-        ? 'embedding'
-        : effectiveProtocol === 'rerank'
-          ? 'rerank'
-          : (typeof raw?.kind === 'string' ? raw.kind : undefined),
+      kind: effectiveProtocol === 'images'
+        ? 'image'
+        : effectiveProtocol === 'embeddings'
+          ? 'embedding'
+          : effectiveProtocol === 'rerank'
+            ? 'rerank'
+            : (effectiveProtocol === 'decisions' || effectiveProtocol === 'systemone')
+              ? 'decision'
+              : (typeof raw?.kind === 'string' ? raw.kind : undefined),
+      output_modalities: effectiveProtocol === 'images' ? ['image'] : undefined,
+      supports_image_generation: effectiveProtocol === 'images',
+      supports_image_editing: effectiveProtocol === 'images',
       supports_embeddings: effectiveProtocol === 'embeddings',
       supports_rerank: effectiveProtocol === 'rerank',
+      supports_decisions: effectiveProtocol === 'decisions' || effectiveProtocol === 'systemone',
       enabled: model.enabled,
       aliases: [],
       protocol: model.protocol || '',
@@ -468,6 +553,8 @@ export function buildView(id: string): { models: ManageModel[]; mappings: Manage
       reasoningFixedLevel: raw?.reasoningFixedLevel,
       reasoningBindingSupported: raw?.reasoningBindingSupported,
       reasoningSource: raw?.reasoningSource,
+      modelsDevCanonical: raw?.modelsDevCanonical,
+      modelsDevLevelsProvider: raw?.modelsDevLevelsProvider,
       pricing: raw?.pricing ?? null,
     })
     mappings.push({
@@ -674,12 +761,12 @@ export async function setModelProtocol(id: string, modelId: string, protocol: st
 export async function setCapabilities(
   id: string,
   modelId: string,
-  patch: Record<string, number | boolean | null>,
+  patch: Record<string, CapabilityPatchValue>,
 ): Promise<void> {
   await submit(id, draft => {
     const model = draft.models.find(item => same(item.id, modelId))
     if (!model) throw new Error(t('该提供商的清单里没有模型「{name}」', { name: modelId }))
-    const next: Record<string, number | boolean> = { ...(model.capabilities || {}) }
+    const next: Record<string, number | boolean | string[]> = { ...(model.capabilities || {}) }
     for (const [key, value] of Object.entries(patch)) {
       if (value === null || value === undefined) delete next[key]
       else next[key] = value

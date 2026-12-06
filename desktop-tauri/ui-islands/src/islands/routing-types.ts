@@ -116,6 +116,8 @@ export type RouteDecision = {
   };
   orderedTotal?: number;
   blockedTotal?: number;
+  queuedTotal?: number;
+  blockedByReason?: Record<string, number>;
   ordered?: RouteEntry[];
   blocked?: RouteEntry[];
   parallel?: {

@@ -40,7 +40,9 @@ function GroupHeading({ title, count }: { title: string; count: number }) {
 
 export function PluginsGalleryPane({
   rail,
+  remoteMode = false,
   payload,
+  storeLoading = false,
   host,
   scripts,
   catalog,
@@ -64,14 +66,17 @@ export function PluginsGalleryPane({
   providerCounts,
   taskStatus,
   collectorStatus,
+  clientCollectorStatus,
   taskData,
   collectorData,
+  clientCollectorData,
   taskUpdatable,
   collectorUpdatable,
   matchingTasksCount,
   matchingCollectorsCount,
   effectiveTaskStatus,
   effectiveCollectorStatus,
+  effectiveClientCollectorStatus,
   filteredRows,
   visibleRows,
   stream,
@@ -99,6 +104,7 @@ export function PluginsGalleryPane({
   onManageCustomSources,
   onTaskStatusChange,
   onCollectorStatusChange,
+  onClientCollectorStatusChange,
   onSearch,
   onSort,
   onViewMode,
@@ -117,6 +123,7 @@ export function PluginsGalleryPane({
   onOpenSettings,
   onOpenDiagnostics,
   onEnablePack,
+  onUpdatePack,
   onPackSettings,
   onPackAbout,
   onInstallStore,
@@ -124,11 +131,14 @@ export function PluginsGalleryPane({
   onShowStoreNotes,
   onTaskNotify,
   onPrepareThirdParty,
+  onPrepareClientThirdParty,
   onOpenScheduledPage,
   onScrollToTop,
 }: {
   rail: PluginRailKey
+  remoteMode?: boolean
   payload: PluginsPayload | null
+  storeLoading?: boolean
   host: HostState | undefined
   scripts: PluginsPayload['scripts']
   catalog: PluginsPayload['catalog'] | undefined
@@ -152,14 +162,17 @@ export function PluginsGalleryPane({
   providerCounts: ProviderCounts
   taskStatus: PluginStatusFilter
   collectorStatus: PluginStatusFilter
+  clientCollectorStatus: PluginStatusFilter
   taskData: PluginsTaskData
   collectorData: PluginsCollectorData
+  clientCollectorData: PluginsCollectorData
   taskUpdatable: number
   collectorUpdatable: number
   matchingTasksCount: number
   matchingCollectorsCount: number
   effectiveTaskStatus: PluginStatusFilter
   effectiveCollectorStatus: PluginStatusFilter
+  effectiveClientCollectorStatus: PluginStatusFilter
   filteredRows: UnifiedPluginRow[]
   visibleRows: UnifiedPluginRow[]
   stream: PluginStreamState
@@ -187,6 +200,7 @@ export function PluginsGalleryPane({
   onManageCustomSources: () => void
   onTaskStatusChange: (next: PluginStatusFilter) => void
   onCollectorStatusChange: (next: PluginStatusFilter) => void
+  onClientCollectorStatusChange: (next: PluginStatusFilter) => void
   onSearch: (value: string) => void
   onSort: (value: PluginSortKey) => void
   onViewMode: (value: PluginViewMode) => void
@@ -205,6 +219,7 @@ export function PluginsGalleryPane({
   onOpenSettings: () => void
   onOpenDiagnostics: () => void
   onEnablePack: (id: string, enabled: boolean) => void
+  onUpdatePack: (id: string) => void
   onPackSettings: (id: string) => void
   onPackAbout: (id: string) => void
   onInstallStore: (item: StorePlugin) => void
@@ -212,6 +227,7 @@ export function PluginsGalleryPane({
   onShowStoreNotes: (item: StorePlugin) => void
   onTaskNotify: (message: string, kind?: 'ok' | 'err') => void
   onPrepareThirdParty: (input: ThirdPartyPrepareInput) => void
+  onPrepareClientThirdParty: (input: ThirdPartyPrepareInput) => void
   onOpenScheduledPage: (pluginId?: string) => void
   onScrollToTop: () => void
 }) {
@@ -220,6 +236,8 @@ export function PluginsGalleryPane({
   const isProvidersRail = rail === 'providers'
   const isScheduledRail = rail === 'scheduled'
   const isCollectorRail = rail === 'local-collectors'
+  const isClientCollectorRail = rail === 'client-collectors'
+  const checking = busy === 'check' || catalog?.checking === true
 
   const showProvidersSection = isProvidersRail || isErrorRail || (isOverviewRail && (overviewType === 'all' || overviewType === 'providers'))
   const showTasksSection = isScheduledRail || (isOverviewRail && (overviewType === 'all' || overviewType === 'scheduled'))
@@ -248,7 +266,7 @@ export function PluginsGalleryPane({
   const showUnifiedOverviewEmpty = isGroupedOverview && payload !== null && groupedTotalCount === 0 && !unmatchedScriptOperation
   const showErrorEmpty = isErrorRail && payload !== null && errorTotalCount === 0 && !unmatchedScriptOperation
   const showStandaloneProviderEmpty = (isProvidersRail || (isOverviewRail && overviewType === 'providers'))
-    && payload !== null && filteredRows.length === 0 && !unmatchedScriptOperation
+    && payload !== null && filteredRows.length === 0 && !unmatchedScriptOperation && !(isProvidersRail && storeLoading)
 
   const renderRow = (row: UnifiedPluginRow) => {
     const selectionDisabled = locked || batchItemByKey.get(row.selectionKey)?.active === true
@@ -258,9 +276,9 @@ export function PluginsGalleryPane({
       const operation = operationById.get(pack.id)
       return <InstalledPluginCard key={row.key} viewMode={viewMode} pack={pack} store={row.store}
         host={host || null} update={updatesById.get(pack.id)} operation={operation} disabled={locked || operation?.active === true}
-        selecting={selecting} selected={rowSelected} selectionDisabled={selectionDisabled}
-        selectionKey={row.selectionKey} onToggleSelect={onToggleSelect}
-        onEnabled={onEnablePack} onSettings={onPackSettings} onDetails={onPackAbout} />
+        checking={checking} selecting={selecting} selected={rowSelected} selectionDisabled={selectionDisabled}
+        selectionKey={row.selectionKey} onToggleSelect={onToggleSelect} resolveIcon={resolveIcon}
+        onEnabled={onEnablePack} onUpdate={onUpdatePack} onCheck={onCheck} onSettings={onPackSettings} onDetails={onPackAbout} />
     }
     if (row.kind === 'native-store') {
       const item = row.item
@@ -268,7 +286,7 @@ export function PluginsGalleryPane({
       return <StorePluginCard key={row.key} viewMode={viewMode} item={item} target={target}
         operation={operation} disabled={locked}
         selecting={selecting} selected={rowSelected} selectionDisabled={selectionDisabled}
-        selectionKey={row.selectionKey} onToggleSelect={onToggleSelect}
+        selectionKey={row.selectionKey} onToggleSelect={onToggleSelect} resolveIcon={resolveIcon}
         onInstall={onInstallStore} onDetails={onOpenStoreDetails} onNotes={onShowStoreNotes} />
     }
     if (row.kind === 'script-installed') {
@@ -297,17 +315,17 @@ export function PluginsGalleryPane({
     <div className='plugins-main-pane'>
       <div className='plugins-fixed-area'>
         <PluginPageToolbar
-          title={pluginRailTitle(rail)}
+          title={pluginRailTitle(rail, remoteMode)}
           count={toolbarCount}
-          subtitle={pluginRailSubtitle(rail)}
+          subtitle={pluginRailSubtitle(rail, remoteMode)}
           search={search}
           sort={sortBy}
           viewMode={viewMode}
           selecting={selecting}
           locked={locked}
-          checking={busy === 'check' || catalog?.checking === true}
+          checking={checking}
           scheduledMode={isScheduledRail}
-          collectorMode={isCollectorRail}
+          collectorMode={isCollectorRail || isClientCollectorRail}
           showProviderTools={showProvidersSection}
           updateCount={pendingUpdatesCount}
           updateDisabled={locked || active || scripts?.operation.active === true}
@@ -340,6 +358,7 @@ export function PluginsGalleryPane({
             providerCount={rail === 'updatable' ? providerCounts.updatable : providerCounts.installed}
             scheduledCount={rail === 'updatable' ? taskUpdatable : taskData.installedCount}
             collectorCount={rail === 'updatable' ? collectorUpdatable : collectorData.installedCount}
+            collectorLabel={remoteMode ? t('服务器采集') : t('本机采集')}
             onChange={onOverviewTypeChange}
           />
         ) : null}
@@ -369,13 +388,25 @@ export function PluginsGalleryPane({
 
         {isCollectorRail ? (
           <PluginStatusFilterBar
-            ariaLabel={t('本机采集筛选')}
+            ariaLabel={remoteMode ? t('服务器采集筛选') : t('本机采集筛选')}
             status={collectorStatus}
             totalCount={collectorData.totalCount}
             installedCount={collectorData.installedCount}
             storeUninstalledCount={collectorData.storeUninstalledCount}
             updatableCount={collectorData.updatableCount}
             onStatusChange={onCollectorStatusChange}
+          />
+        ) : null}
+
+        {isClientCollectorRail ? (
+          <PluginStatusFilterBar
+            ariaLabel={t('当前电脑采集筛选')}
+            status={clientCollectorStatus}
+            totalCount={clientCollectorData.totalCount}
+            installedCount={clientCollectorData.installedCount}
+            storeUninstalledCount={clientCollectorData.storeUninstalledCount}
+            updatableCount={clientCollectorData.updatableCount}
+            onStatusChange={onClientCollectorStatusChange}
           />
         ) : null}
 
@@ -421,6 +452,12 @@ export function PluginsGalleryPane({
           </Empty></Card>
         ) : null}
 
+        {isProvidersRail && payload && storeLoading && filteredRows.length === 0 ? (
+          <Card className='shrink-0'><Empty>
+            <EmptyTitle>{t('正在读取插件列表…')}</EmptyTitle>
+          </Empty></Card>
+        ) : null}
+
         {showUnifiedOverviewEmpty || showErrorEmpty ? (
           <Card className='shrink-0'><Empty>
             <EmptyTitle>
@@ -429,15 +466,24 @@ export function PluginsGalleryPane({
                   : rail === 'error' && !deferredKeyword ? t('当前没有启动异常的插件')
                     : t('没有符合筛选条件的插件')}
             </EmptyTitle>
-            <EmptyDescription>
-              {rail === 'installed' && !deferredKeyword
-                ? t('可以从左侧「提供商」「定时任务」「本机采集」挑选并安装需要的插件。')
-                : rail === 'updatable' && !deferredKeyword
-                  ? t('可在右上角更多操作中随时检查更新。')
+            {rail === 'updatable' && !deferredKeyword ? null : (
+              <EmptyDescription>
+                {rail === 'installed' && !deferredKeyword
+                  ? t('可以从左侧「提供商」「定时任务」「本机采集」挑选并安装需要的插件。')
                   : t('试试更换搜索词，或切换到其他插件分类查看。')}
-            </EmptyDescription>
+              </EmptyDescription>
+            )}
             {search.trim() ? (
               <Button variant='outline' size='sm' className='mt-2' onClick={() => onSearch('')}>{t('清除筛选')}</Button>
+            ) : rail === 'updatable' ? (
+              <div className='mt-2 flex flex-wrap items-center justify-center gap-2'>
+                <Button size='sm' disabled={locked || checking} onClick={onCheck}>
+                  {checking ? t('检查中…') : t('检查更新')}
+                </Button>
+                {hasAny ? (
+                  <Button variant='outline' size='sm' onClick={() => onSelectRail('providers')}>{t('浏览提供商插件')}</Button>
+                ) : null}
+              </div>
             ) : hasAny ? (
               <Button variant='outline' size='sm' className='mt-2' onClick={() => onSelectRail('providers')}>{t('浏览提供商插件')}</Button>
             ) : null}
@@ -452,16 +498,16 @@ export function PluginsGalleryPane({
                   : rail === 'installed' && !deferredKeyword ? t('还没有安装提供商插件')
                     : hasAny ? t('没有符合筛选条件的插件') : t('暂无可安装的插件')}
             </EmptyTitle>
-            <EmptyDescription>
-              {rail === 'installed' && !deferredKeyword && hasAny
-                ? t('可以从左侧「提供商」挑选并安装需要的插件。')
-                : rail === 'updatable' && !deferredKeyword
-                  ? t('可在右上角更多操作中随时检查更新。')
+            {rail === 'updatable' && !deferredKeyword && (hasAny || !catalog?.error) ? null : (
+              <EmptyDescription>
+                {rail === 'installed' && !deferredKeyword && hasAny
+                  ? t('可以从左侧「提供商」挑选并安装需要的插件。')
                   : hasAny ? t('试试更换搜索词，或放宽来源与状态筛选条件。')
                     : summarizeNetworkError(catalog?.reason, t).summary || (unpublishedCount > 0
                       ? t('插件发布后会显示在这里。')
                       : t('可以点击「刷新」读取插件仓库，或从本地 zip 安装插件。'))}
-            </EmptyDescription>
+              </EmptyDescription>
+            )}
             {search.trim() || (isProvidersRail && hasProviderFilters) ? (
               <Button
                 variant='outline'
@@ -474,6 +520,15 @@ export function PluginsGalleryPane({
               >
                 {t('清除筛选')}
               </Button>
+            ) : rail === 'updatable' ? (
+              <div className='mt-2 flex flex-wrap items-center justify-center gap-2'>
+                <Button size='sm' disabled={locked || checking} onClick={onCheck}>
+                  {checking ? t('检查中…') : t('检查更新')}
+                </Button>
+                {hasAny ? (
+                  <Button variant='outline' size='sm' onClick={() => onSelectRail('providers')}>{t('浏览提供商插件')}</Button>
+                ) : null}
+              </div>
             ) : !isProvidersRail && hasAny ? (
               <Button variant='outline' size='sm' className='mt-2' onClick={() => onSelectRail('providers')}>{t('浏览提供商插件')}</Button>
             ) : !hasAny && catalog?.error ? (
@@ -507,6 +562,9 @@ export function PluginsGalleryPane({
               onScrollTop={onScrollToTop}
               t={t}
             />
+            {isProvidersRail && storeLoading ? (
+              <p className='m-0 mt-3 text-center text-[12px] text-muted-foreground'>{t('正在加载…')}</p>
+            ) : null}
           </section>
         ) : null}
 
@@ -539,12 +597,14 @@ export function PluginsGalleryPane({
         {showCollectorsSection ? (
           <LocalCollectorsSection
             payload={collectorData.payload}
+            apiBase='/api/local-collectors'
+            scope='server'
             query={deferredSearch}
             status={effectiveCollectorStatus}
             onlyErrored={isErrorRail}
             hideEmpty={isGroupedOverview || isErrorRail}
             sectionHeader={isGroupedOverview || (isErrorRail && filteredRows.length > 0)
-              ? <GroupHeading title={t('本机采集')} count={matchingCollectorsCount} />
+              ? <GroupHeading title={remoteMode ? t('服务器采集') : t('本机采集')} count={matchingCollectorsCount} />
               : undefined}
             locked={locked}
             resolveIcon={resolveIcon}
@@ -556,7 +616,29 @@ export function PluginsGalleryPane({
             onPrepareThirdParty={onPrepareThirdParty}
             onOpenLocalDirect={() => {
               bridge().wbApp?.showPage?.('agent')
-              window.wbAgentPanel?.openLocalDirect?.()
+              window.wbAgentPanel?.openLocalDirect?.('server')
+            }}
+          />
+        ) : null}
+
+        {isClientCollectorRail ? (
+          <LocalCollectorsSection
+            payload={clientCollectorData.payload}
+            apiBase='/api/client-collectors'
+            scope='client'
+            query={deferredSearch}
+            status={effectiveClientCollectorStatus}
+            locked={locked}
+            resolveIcon={resolveIcon}
+            onRefresh={async () => {
+              await clientCollectorData.refresh()
+              void window.wbAgentPanel?.refreshLocalDirect?.()
+            }}
+            onFileInstall={onOpenInstall}
+            onPrepareThirdParty={onPrepareClientThirdParty}
+            onOpenLocalDirect={() => {
+              bridge().wbApp?.showPage?.('agent')
+              window.wbAgentPanel?.openLocalDirect?.('client')
             }}
           />
         ) : null}

@@ -183,6 +183,7 @@ export type GraphicsSettings = {
 export type SystemInfo = {
   app?: {
     version?: string | null;
+    minDesktopClientVersion?: string | null;
     license?: string | null;
     sourceUrl?: string | null;
     licenseUrl?: string | null;
@@ -361,7 +362,7 @@ export type SettingsBridge = {
   exportAccounts(): Promise<ExportResult | null | undefined>;
   importAccounts(): Promise<ImportResult | null | undefined>;
   getRetention(): Promise<unknown>;
-  saveRetention(patch: Record<string, number>): Promise<unknown>;
+  saveRetention(patch: Record<string, number | boolean>): Promise<unknown>;
   getRetry(): Promise<unknown>;
   saveRetry(patch: Record<string, unknown>): Promise<unknown>;
   getTimeouts(): Promise<unknown>;
@@ -519,6 +520,13 @@ export type SharedWindow = {
     load?: () => Promise<void> | void;
     check?: () => Promise<unknown>;
   };
+  /** 远端模式下桌面客户端独立更新面板 */
+  wbClientUpdatePanel?: {
+    load?: () => Promise<void> | void;
+    check?: () => Promise<unknown>;
+    syncOnStartup?: () => Promise<void>;
+    focusAndDownload?: () => Promise<void>;
+  };
   /** 版本信息面板的岛（system-info-pane.tsx）：同上 */
   wbSystemInfoPane?: { load?: () => Promise<void> | void };
   /** 内联图标集（icons.js）：左栏分类图标由它渲染（返回 SVG 串，注入用） */
@@ -600,7 +608,6 @@ export const CATEGORIES = [
   // 老用户 localStorage 里存着的 'assistant' 由 settings-state 的兜底回落到首项。
   { id: "display", label: t("显示"), icon: "display" },
   { id: "gateway", label: t("网关"), icon: "traffic" },
-  { id: "providers", label: t("提供商"), icon: "sliders" },
   { id: "timeout", label: t("超时"), icon: "timer" },
   { id: "security", label: t("安全"), icon: "shield" },
   { id: "data", label: t("数据"), icon: "database" },
@@ -716,6 +723,7 @@ export type NumberField = {
 };
 
 export {
+  REQUEST_LOG_ENABLED_KEY,
   RETENTION_FIELDS,
   RETENTION_MIN,
   RETENTION_MAX,
@@ -1111,7 +1119,7 @@ export const TIPS = {
     "将数据库和恢复凭证所需的密钥一起保存为密码加密的 .a2ab 备份，可在 Windows、macOS 或 Linux 上恢复，无需手工复制密钥。恢复时整体替换账号、配置、日志与桌面设置，并使用目标机器的密钥重新加密凭证，不覆盖本机已有钥匙。可取消包含日志以减小文件；旧 .sql 备份仍可导入。恢复前自动保留安全备份，完成后需要重新登录管理面板。",
   ),
   retention: t(
-    "日志与请求日志同时受保留天数和数量上限限制。日志默认 30 天、10000 条，各级别按比例保留；调试详情最多保留 3 天。请求日志默认 99999 天、1000000 条（100 万），超出后从最旧的记录开始清理，并同步删除对应原始正文。按天聚合默认 99999 天，只按天数保留，不受请求日志数量清理影响。天数可填 1–99999，数量可填 1–100000000。调小任一设置并确认后立即清理，且不可恢复。",
+    "日志与请求日志同时受保留天数和数量上限限制。日志默认 30 天、10000 条，各级别按比例保留；调试详情最多保留 3 天。请求日志默认 99999 天、1000000 条（100 万），超出后从最旧的记录开始清理，并同步删除对应原始正文。若处于老旧 NAS、小容量硬盘或极高并发场景，可关闭「记录请求日志明细」停止写入逐条请求和正文，按天聚合报表、限流与 Key 用量仍保留，已有历史记录不会被删除。按天聚合默认 99999 天，只按天数保留，不受请求日志数量清理影响。天数可填 1–99999，数量可填 1–100000000。调小任一设置并确认后立即清理，且不可恢复。",
   ),
   storage: t(
     "全部数据（账号、事件日志、请求记录、调试报文、设置）统一保存在配置目录下的 agent2api.db 中，加密密钥单独保存在库外。跨机器备份请使用「整库备份 / 恢复」，不要只复制数据库。更换保存位置请设置环境变量 AGENT2API_PROXY_HOME 后重启程序。",

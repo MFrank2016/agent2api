@@ -74,6 +74,7 @@ pub mod content_block;
 /// 网关对它的转发是通用 OpenAI 兼容路径 —— 这条路**不针对任何特定上游**，
 /// 用户填什么就打什么，没有内置的伪装知识。
 pub mod custom;
+pub mod decisions;
 /// **配额类失败的归类**：把「429 + 错误文案」判成额度 / 限流 / 套餐 / 验证码
 /// 几种冷却口径，供重试与账号冷却共用（见模块头）。
 pub mod error_kind;

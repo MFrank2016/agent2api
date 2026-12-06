@@ -21,6 +21,12 @@ pub const CAPABILITIES: &[&str] = &[
     "claim.doubao-tasks.v1", "http.managed-task.v1",
     "http.codearts-session.v1", "login.codearts.v1", "desktop.credentials.v1", "http.doubao-turn.v1",
     "crypto.deepseek-pow.v1", "crypto.monkeycode-cap.v1", "desktop.launch.v1", "resources.cookie-file.v1", "credential.kiro-external-refresh.v1",
+    "antigravity.acp.v1",
+];
+/// 已从主程序下线的旧能力名：旧版插件若仍声明这些能力，可明确引导用户更新插件。
+const RETIRED_CAPABILITIES: &[&str] = &[
+    "credentials.legacy-import.v1",
+    "credential.codearts-refresh.v1",
 ];
 
 #[derive(Clone, Debug, Deserialize)]
@@ -103,7 +109,10 @@ pub(crate) fn read_bytes(dir: &Path, manifest: &proto::PackManifest, text: &[u8]
     if spec.requires.len() > CAPABILITIES.len() { return Err("Wasm 能力声明过多".into()); }
     for capability in &spec.requires {
         if !CAPABILITIES.contains(&capability.as_str()) {
-            return Err(format!("当前网关不支持插件所需能力：{capability}"));
+            if RETIRED_CAPABILITIES.contains(&capability.as_str()) {
+                return Err(format!("当前插件版本过旧，所依赖的旧能力（{capability}）已下线，请更新插件到最新版本"));
+            }
+            return Err(format!("插件与当前软件版本不兼容（不支持能力 {capability}），请先更新插件或升级软件"));
         }
     }
     let requires = |name: &str| spec.requires.iter().any(|item| item == name);
@@ -114,6 +123,7 @@ pub(crate) fn read_bytes(dir: &Path, manifest: &proto::PackManifest, text: &[u8]
         ("http.codearts-session.v1", &["http.v1", "http.timeout.v1", "accounts.cas.v1", "chat.stream.v1"][..]),
         ("login.codearts.v1", &["login.forms.v1", "sessions.v1"][..]),
         ("desktop.launch.v1", &["accounts.cas.v1"][..]),
+        ("antigravity.acp.v1", &["accounts.cas.v1", "chat.stream.v1", "catalog.v1", "login.forms.v1"][..]),
         ("desktop.credentials.v1", &["accounts.cas.v1", "login.forms.v1", "native.helpers.v1"][..]),
         ("http.managed-task.v1", &["http.v1", "accounts.cas.v1", "chat.stream.v1", "request.context.v1"][..]),
         ("crypto.deepseek-pow.v1", &["http.v1", "http.timeout.v1", "accounts.cas.v1", "chat.stream.v1", "clock.v1"][..]),
@@ -187,6 +197,9 @@ pub(crate) fn read_bytes(dir: &Path, manifest: &proto::PackManifest, text: &[u8]
     }
     if requires("credential.kiro-external-refresh.v1") && manifest.providers[0].id.as_str() != "kiro" {
         return Err("Kiro外部授权续期只能由对应插件使用".into());
+    }
+    if requires("antigravity.acp.v1") && manifest.providers[0].id.as_str() != "antigravity" {
+        return Err("Antigravity 官方 ACP 通道能力不能跨提供商使用".into());
     }
     if requires("resources.cookie-file.v1") && manifest.providers[0].id.as_str() != "kuku" {
         return Err("Cookie数据库文件解析只能由库库插件使用".into());

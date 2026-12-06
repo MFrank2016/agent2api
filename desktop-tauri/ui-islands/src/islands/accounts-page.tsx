@@ -16,6 +16,7 @@ import { AccountsGroupOrder } from './accounts-group-order'
 import { shared, toast, type AccountRecord, type ColSettingsHandle } from './accounts-shared'
 import { isDesktopAccount, providerOf, supportsUsage } from './accounts-domain'
 import { ACCOUNT_COLUMNS, bindColumnGrips, columnWidths, tableMinWidth } from './accounts-columns'
+import { compareByDailyBurnDesc, dailyBurnRevision } from './accounts-daily-burn'
 import {
   allAccounts, accountUsageRevision, accountBalanceRevision, bump, clearFilter, dismissUsageBatch,
   ensureProxyPoolOptions, failedUsageAccountIds, filterActive, findAccount, getStore, groupSortRules, groupView,
@@ -26,11 +27,17 @@ import {
   syncGroupTotalPreference, tokenUsageOf, usageEntryOf, usageFailureStatusOf, GROUP_TOTAL_FILTERED_KEY,
 } from './accounts-data'
 import { TableHead } from './accounts-panels'
-import { CloseSmallIcon, computeBatchMetrics, UsageBatchBanner } from './accounts-usage-feedback'
+import {
+  CheckMarkSmallIcon, computeBatchMetrics, USAGE_BUTTON_FLASH_MS, UsageBatchBanner, useUsageLiveClock,
+} from './accounts-usage-feedback'
 import { AccountTableRow } from './accounts-table-row'
+import {
+  AccountsColdSkeleton, AccountsLoadingRail, AccountsSyncBadge, useAccountLoadingSignals,
+} from './accounts-loading-skeleton'
 import { bindQueueDrag, type QueueDrop } from './accounts-queue-drag'
 import { DesktopLaunchRecovery } from './accounts-desktop-recovery'
 import { AccountsDialogs } from './accounts-dialogs'
+import { AccountWarmupBanner } from './accounts-warmup'
 import { HiddenAccountsDrawer, HiddenAccountsEmptyNote, HiddenAccountsEntry, type HiddenAccountsDrawerHandle } from './accounts-hidden-notice'
 import { activeGroupSortRules, manualOrderBlockedMessage } from './accounts-group-settings'
 import { Badge, Spinner } from '@ui'
@@ -55,9 +62,9 @@ let tableEl: HTMLTableElement | null = null
 /** 表头已经同步过的「表格在不在 + 可见列与对齐」签名：只有它变了才重排表头（见 syncHead） */
 let headSignature = ''
 
-/** 当前可见列（顺序即配置顺序；列设置未就绪时退回全部列） */
+/** 当前可见列（顺序即配置顺序；列设置未就绪时按默认显隐兜底，避免首帧闪出隐藏列） */
 function visibleColumns(): Array<(typeof ACCOUNT_COLUMNS)[number] & { align: 'left' | 'center' | 'right' }> {
-  return colHandle ? colHandle.apply(ACCOUNT_COLUMNS) : ACCOUNT_COLUMNS
+  return colHandle ? colHandle.apply(ACCOUNT_COLUMNS) : ACCOUNT_COLUMNS.filter(column => column.visible !== false)
 }
 
 /** 触发一次重绘（store 换快照 → 订阅者重画） */
@@ -127,6 +134,12 @@ function AccountsPage() {
   const shown = React.useMemo(() => filteredGroups.flatMap(group => group.accounts), [filteredGroups])
   const seatMap = React.useMemo(() => seats(), [snapshotData, store.sorting])
   const columns = visibleColumns()
+  const showDailyBurn = columns.some(column => column.key === 'dailyburn')
+  const [burnSortDesc, setBurnSortDesc] = React.useState(false)
+  const burnRevision = dailyBurnRevision()
+  React.useEffect(() => {
+    if (!showDailyBurn && burnSortDesc) setBurnSortDesc(false)
+  }, [showDailyBurn, burnSortDesc])
   /** 默认每页 50 条；选择全部时按滚动窗口每批 50 条分批读取，不一次展开全部账号。 */
   const [remoteTotal, setRemoteTotal] = React.useState(shown.length)
   const paging = useClientPaging(snapshotData?.indexOnly ? remoteTotal : shown.length, 'accounts', { defaultSize: 50 })
@@ -148,16 +161,47 @@ function AccountsPage() {
     const task = store.usageTasks.get(account.id)
     return task?.status === 'failed' || task?.status === 'timeout' || Boolean(usageFailureStatusOf(account))
   }, [store.usageTasks, usageRevision])
-  const pageRows = React.useMemo(
-    () => (store.usageFailedOnly ? rawPageRows.filter(isAccountUsageFailed) : rawPageRows),
-    [rawPageRows, store.usageFailedOnly, isAccountUsageFailed],
-  )
+  const pageRows = React.useMemo(() => {
+    const base = store.usageFailedOnly ? rawPageRows.filter(isAccountUsageFailed) : rawPageRows
+    if (!burnSortDesc || !showDailyBurn) return base
+    const byProvider = new Map<string, AccountRecord[]>()
+    const order: string[] = []
+    for (const account of base) {
+      const provider = providerOf(account)
+      const list = byProvider.get(provider)
+      if (list) list.push(account)
+      else {
+        order.push(provider)
+        byProvider.set(provider, [account])
+      }
+    }
+    return order.flatMap(provider => [...(byProvider.get(provider) || [])].sort(compareByDailyBurnDesc))
+  }, [rawPageRows, store.usageFailedOnly, isAccountUsageFailed, burnSortDesc, showDailyBurn, burnRevision])
   const failedUsageIds = React.useMemo(() => failedUsageAccountIds(), [snapshotData, store.usageTasks, usageRevision])
   const batchMetrics = React.useMemo(
     () => (store.usageBatch && !store.usageBatch.dismissed ? computeBatchMetrics(store.usageBatch, store.usageTasks) : null),
     [store.usageBatch, store.usageTasks, usageRevision],
   )
+  const startingAllUsage = store.usageStarting.has('*')
   const anyUsageInflight = store.usageBusy || store.usageInflight.size > 0
+  const batchFinishedAt = store.usageBatch && !store.usageBatch.dismissed ? store.usageBatch.finishedAt : null
+  const needsToolbarFlashClock = !startingAllUsage && !anyUsageInflight && Boolean(
+    batchFinishedAt && Date.now() - batchFinishedAt < USAGE_BUTTON_FLASH_MS + 350,
+  )
+  const toolbarFlashNow = useUsageLiveClock(needsToolbarFlashClock)
+  const toolbarDoneFresh = !startingAllUsage && !anyUsageInflight && Boolean(
+    batchFinishedAt && toolbarFlashNow - batchFinishedAt < USAGE_BUTTON_FLASH_MS,
+  )
+  const toolbarDoneKind = toolbarDoneFresh && batchMetrics && !batchMetrics.active
+    ? batchMetrics.failed > 0
+      ? 'warn'
+      : batchMetrics.succeeded > 0
+        ? 'ok'
+        : null
+    : null
+  const toolbarProgressPct = batchMetrics?.active && batchMetrics.total > 0
+    ? Math.max(6, Math.min(100, Math.round((batchMetrics.done / batchMetrics.total) * 100)))
+    : 0
   const selectedUsageIds = React.useMemo(
     () => [...store.selected].filter(id => {
       const account = findAccount(id)
@@ -242,6 +286,8 @@ function AccountsPage() {
         columns: ACCOUNT_COLUMNS.map(column => ({
           key: column.key,
           label: column.label,
+          desc: column.desc,
+          visible: column.visible,
           align: column.align,
           legacyAlign: column.legacyAlign,
         })),
@@ -384,11 +430,30 @@ function AccountsPage() {
 
   const displayRanks = React.useMemo(() => new Map((accountList.data?.displayIds || shown.map(account => account.id))
     .map((id, index) => [id, index + 2])), [accountList.data?.displayIds, shown])
+  const failedDetailIds = React.useMemo(
+    () => pageRows.filter(account => account.detailsLoaded === false && accountList.detailErrorIds.has(account.id)).map(account => account.id),
+    [pageRows, accountList.detailErrorIds],
+  )
+  const pendingDetailCount = React.useMemo(
+    () => pageRows.filter(account => account.detailsLoaded === false && !accountList.detailErrorIds.has(account.id)).length,
+    [pageRows, accountList.detailErrorIds],
+  )
+  const loadedDetailCount = Math.max(0, pageRows.length - pendingDetailCount - failedDetailIds.length)
+  const loadingSignals = useAccountLoadingSignals({
+    loaded,
+    hasError: Boolean(store.listError),
+    busy: accountList.loading || store.listBusy,
+    pendingRows: pendingDetailCount,
+  })
+  const showColdSkeleton = (!loaded && !store.listError)
+    || (loaded && accountList.loading && !pageRows.length && (accountList.data?.total ?? shown.length) > 0)
+  const retrySingleDetail = React.useCallback((id: string) => accountList.retryDetails([id]), [accountList.retryDetails])
   const columnsKey = columns.map(column => `${column.key}:${column.align}`).join('|')
   function renderRow(account: AccountRecord, rank: number, index?: number, measure?: (element: HTMLTableRowElement | null) => void) {
     return <AccountTableRow key={account.id} account={account} rank={rank}
       position={seatMap.get(account.id)?.position || 1} columns={columns} columnsKey={columnsKey}
-      index={index} displayRank={displayRanks.get(account.id)} measure={measure} namesHidden={store.namesHidden} />
+      index={index} displayRank={displayRanks.get(account.id)} measure={measure} namesHidden={store.namesHidden}
+      detailFailed={accountList.detailErrorIds.has(account.id)} onRetryDetail={retrySingleDetail} />
   }
 
   return (
@@ -487,33 +552,63 @@ function AccountsPage() {
               }}>{t('添加账号')}</Button>
             <Button id='btn-query-usage' variant='outline'
               data-active={anyUsageInflight ? 'true' : undefined}
-              className={cn('uq-toolbar-usage', anyUsageInflight && !store.usageStarting.has('*') && 'is-running')}
-              disabled={store.usageStarting.has('*') || (!anyUsageInflight && !all.some(supportsUsage))}
-              title={anyUsageInflight
-                ? t('正在查询余额，点击可取消当前查询')
-                : t('查询全部账号的余额（含已禁用账号 —— 禁用只表示不参与转发）')}
+              className={cn(
+                'uq-toolbar-usage',
+                startingAllUsage && 'is-starting',
+                !startingAllUsage && anyUsageInflight && 'is-running is-cancellable',
+                toolbarDoneKind === 'ok' && 'is-done-ok',
+                toolbarDoneKind === 'warn' && 'is-done-warn',
+              )}
+              disabled={startingAllUsage || (!anyUsageInflight && !all.some(supportsUsage))}
+              title={startingAllUsage
+                ? t('正在启动余额查询…')
+                : anyUsageInflight
+                  ? t('正在查询余额，点击可取消当前查询')
+                  : t('查询全部账号的余额（含已禁用账号 —— 禁用只表示不参与转发）')}
               onClick={() => void (anyUsageInflight ? cancelAllUsage() : queryAllUsage())}>
-              {store.usageStarting.has('*') ? (
-                <>
-                  <Spinner className='size-3.5' />
-                  <span>{t('启动中…')}</span>
-                </>
+              <span className='uq-btn-sizer' aria-hidden='true'>{t('查询余额')}</span>
+              {startingAllUsage || (anyUsageInflight && !batchMetrics?.active) ? (
+                <span className='uq-btn-track' aria-hidden='true'>
+                  <span className='uq-btn-shimmer' />
+                </span>
+              ) : anyUsageInflight && batchMetrics?.active && batchMetrics.total > 0 ? (
+                <span className='uq-btn-track' aria-hidden='true'>
+                  <span className='uq-btn-fill' style={{ width: `${toolbarProgressPct}%` }} />
+                </span>
+              ) : null}
+              {startingAllUsage ? (
+                <span className='uq-btn-face'>
+                  <Spinner className='size-3' />
+                  <span className='uq-toolbar-compact'>{t('启动中')}</span>
+                </span>
               ) : anyUsageInflight ? (
                 <>
-                  <span className='uq-idle-label'>
-                    <Spinner className='size-3.5' />
-                    <span>
-                      {batchMetrics?.active
-                        ? t('查询中 {done}/{total}', { done: batchMetrics.done, total: batchMetrics.total })
-                        : t('查询中 ({n})', { n: store.usageInflight.size })}
-                    </span>
+                  <span className='uq-btn-face uq-btn-idle'>
+                    <Spinner className='size-3' />
+                    {batchMetrics?.active && batchMetrics.total > 0 ? (
+                      <span className='uq-toolbar-fraction'>{`${batchMetrics.done}/${batchMetrics.total}`}</span>
+                    ) : (
+                      <span className='uq-toolbar-compact'>{t('查询中')}</span>
+                    )}
                   </span>
-                  <span className='uq-hover-label'>
-                    <CloseSmallIcon />
+                  <span className='uq-btn-face uq-btn-hover'>
                     <span>{t('取消查询')}</span>
                   </span>
                 </>
-              ) : t('查询余额')}
+              ) : toolbarDoneKind === 'ok' ? (
+                <span className='uq-btn-face'>
+                  <CheckMarkSmallIcon size={12.5} />
+                  <span className='uq-toolbar-compact'>{t('已更新')}</span>
+                </span>
+              ) : toolbarDoneKind === 'warn' ? (
+                <span className='uq-btn-face'>
+                  <span className='uq-toolbar-compact'>{t('失败 {n}', { n: batchMetrics?.failed ?? 0 })}</span>
+                </span>
+              ) : (
+                <span className='uq-btn-face'>
+                  <span>{t('查询余额')}</span>
+                </span>
+              )}
             </Button>
           </div>
         </div>
@@ -525,6 +620,8 @@ function AccountsPage() {
           onRetryFailed={() => void queryFailedUsage()}
           onDismiss={() => dismissUsageBatch()}
         />
+
+        <AccountWarmupBanner />
 
         {store.listError || accountList.error ? (
           <Alert variant='destructive' className='acct-load-error' role='alert'>
@@ -558,6 +655,19 @@ function AccountsPage() {
               ? t('{groups} 家 · 显示 {rows} 行', { groups: groups.length, rows: visibleIds.length })
               : ''}
           </span>
+          <AccountsSyncBadge
+            visible={loadingSignals.visible}
+            cold={loadingSignals.cold}
+            slow={loadingSignals.slow}
+            loadedCount={loadedDetailCount}
+            totalCount={pageRows.length}
+          />
+          {!loadingSignals.visible && failedDetailIds.length > 0 ? (
+            <Button variant='ghost' size='xs' className='link-btn text-destructive'
+              onClick={() => accountList.retryDetails(failedDetailIds)}>
+              {t('重试 {n} 个超时账号', { n: failedDetailIds.length })}
+            </Button>
+          ) : null}
           {store.usageFailedOnly ? (
             <Button variant='ghost' size='xs' className='link-btn'
               onClick={() => setUsageFailedOnly(false)}>{t('清除「仅看失败」')}</Button>
@@ -615,51 +725,56 @@ function AccountsPage() {
           </div>
         </div>
 
-        <div className='acct-scroll' id='account-list' ref={listRef}>
-          <div className='sr-only' role='status' aria-live='polite'>
-            {accountList.loading ? t('正在加载…') : t('共 {total} 个 · 本页 {count} 个', { total: accountList.data?.total ?? shown.length, count: pageRows.length })}
+        <div className='acct-loading-wrap'>
+          <AccountsLoadingRail active={loadingSignals.visible} slow={loadingSignals.slow} scrollRef={listRef} />
+          <div className='acct-scroll' id='account-list' ref={listRef}>
+            <div className='sr-only' role='status' aria-live='polite'>
+              {loadingSignals.visible ? t('正在加载…') : t('共 {total} 个 · 本页 {count} 个', { total: accountList.data?.total ?? shown.length, count: pageRows.length })}
+            </div>
+            {!loaded && store.listError ? (
+              <Empty className='empty'>{t('账号列表加载失败，请点击「刷新」重试')}</Empty>
+            ) : loaded && !all.length ? (
+              hidden.total > 0
+                ? <HiddenAccountsEmptyNote hidden={hidden} onOpen={openHiddenAccounts} />
+                : <Empty className='empty'>{t('暂无账号，请点击右上角「添加账号」')}</Empty>
+            ) : loaded && !(accountList.data?.total ?? shown.length) ? (
+              <Empty className='empty'>
+                {t('当前筛选条件下没有账号')}
+                {filterActive() ? (
+                  <Button size='default' variant='ghost' type='button' className='link-btn' onClick={() => clearFilter()}>{t('清除筛选')}</Button>
+                ) : null}
+              </Empty>
+            ) : loaded && store.usageFailedOnly && !pageRows.length ? (
+              <Empty className='empty'>
+                {t('当前没有查询失败的账号')}
+                <Button size='default' variant='ghost' type='button' className='link-btn' onClick={() => setUsageFailedOnly(false)}>
+                  {t('清除「仅看失败」')}
+                </Button>
+              </Empty>
+            ) : (
+              <Table container={false} className='acct-table' ref={setTableElement}
+                aria-rowcount={(accountList.data?.displayTotal ?? shown.length) + 1}
+                aria-busy={loadingSignals.visible}
+                style={{ minWidth: `${tableMinWidth(columns.map(column => column.key))}px` }}>
+                {/* 上面那条 min-width 是「弹性列压到只剩 FLEX_MIN_WIDTH、再窄就横滚」的那条线，
+                    由列宽算出（不再由 CSS 写死，见 accounts-columns 的 tableMinWidth） */}
+                <ColGroup />
+                <TableHead namesHidden={store.namesHidden} allPicked={allPicked} somePicked={somePicked}
+                  selectionLabel={paging.paged ? t('选择本页账号') : t('选择已加载账号')}
+                  disabled={showColdSkeleton || !visibleIds.length} onToggleAll={next => setAllPicked(visibleIds, next)}
+                  burnSortDesc={burnSortDesc} onToggleBurnSort={() => setBurnSortDesc(prev => !prev)} />
+                {showColdSkeleton ? (
+                  <AccountsColdSkeleton columns={columns} />
+                ) : (
+                  <AccountsListBody groups={groups} accounts={pageRows} collapsed={store.collapsed} columns={columns.length}
+                    columnDefs={columns} detailErrorIds={accountList.detailErrorIds}
+                    continuous={!paging.paged} loading={accountList.loading} total={accountList.data?.displayTotal ?? shown.length} scrollRef={listRef}
+                    loadMore={accountList.loadMore} renderRow={renderRow}
+                    groupLocked={groupGripLocked} groupLockTitle={groupUnavailableMessage} showDailyBurn={showDailyBurn} />
+                )}
+              </Table>
+            )}
           </div>
-          {!loaded ? (
-            <Empty className='empty'>
-              {store.listError
-                ? t('账号列表加载失败，请点击「刷新」重试')
-                : <><Spinner />{t('正在加载…')}</>}
-            </Empty>
-          ) : !all.length ? (
-            hidden.total > 0
-              ? <HiddenAccountsEmptyNote hidden={hidden} onOpen={openHiddenAccounts} />
-              : <Empty className='empty'>{t('暂无账号，请点击右上角「添加账号」')}</Empty>
-          ) : !(accountList.data?.total ?? shown.length) ? (
-            <Empty className='empty'>
-              {t('当前筛选条件下没有账号')}
-              {filterActive() ? (
-                <Button size='default' variant='ghost' type='button' className='link-btn' onClick={() => clearFilter()}>{t('清除筛选')}</Button>
-              ) : null}
-            </Empty>
-          ) : store.usageFailedOnly && !pageRows.length ? (
-            <Empty className='empty'>
-              {t('当前没有查询失败的账号')}
-              <Button size='default' variant='ghost' type='button' className='link-btn' onClick={() => setUsageFailedOnly(false)}>
-                {t('清除「仅看失败」')}
-              </Button>
-            </Empty>
-          ) : (
-            <Table container={false} className='acct-table' ref={setTableElement}
-              aria-rowcount={(accountList.data?.displayTotal ?? shown.length) + 1}
-              aria-busy={accountList.loading}
-              style={{ minWidth: `${tableMinWidth(columns.map(column => column.key))}px` }}>
-              {/* 上面那条 min-width 是「弹性列压到只剩 FLEX_MIN_WIDTH、再窄就横滚」的那条线，
-                  由列宽算出（不再由 CSS 写死，见 accounts-columns 的 tableMinWidth） */}
-              <ColGroup />
-              <TableHead namesHidden={store.namesHidden} allPicked={allPicked} somePicked={somePicked}
-                selectionLabel={paging.paged ? t('选择本页账号') : t('选择已加载账号')}
-                disabled={!visibleIds.length} onToggleAll={next => setAllPicked(visibleIds, next)} />
-              <AccountsListBody groups={groups} accounts={pageRows} collapsed={store.collapsed} columns={columns.length}
-                continuous={!paging.paged} loading={accountList.loading} total={accountList.data?.displayTotal ?? shown.length} scrollRef={listRef}
-                loadMore={accountList.loadMore} renderRow={renderRow}
-                groupLocked={groupGripLocked} groupLockTitle={groupUnavailableMessage} />
-            </Table>
-          )}
         </div>
 
         {/* 页脚是纯控制条（读数 / 每页条数 / 跳页 / 翻页器，通用件 table-shell.tsx）。
@@ -709,6 +824,7 @@ function ColGroup() {
       {col('limits')}
       {col('expiry')}
       {col('usage')}
+      {col('dailyburn')}
       {col('actions')}
     </colgroup>
   )

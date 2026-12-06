@@ -1,4 +1,6 @@
 {
+  "AI 账号授权方式": "Método de autorização de contas de IA",
+  "OpenAI 兼容填到 /v1；Anthropic / Gemini 填根地址": "Compatível com OpenAI: preencha até /v1; Anthropic / Gemini: preencha o endereço raiz",
   "{count} 个分区有未保存的更改": "Alterações não salvas em {count} seções",
   "{count} 个账号共用": "Compartilhado por {count} contas",
   "{count} 个账号共用提供商的连接配置。": "{count} contas compartilham as configurações de conexão deste provedor.",
@@ -59,6 +61,7 @@
   "正在读取服务器访问权限…": "Carregando permissões de acesso ao servidor…",
   "没有未保存的更改": "Nenhuma alteração não salva",
   "没有规则或全部停用时不限制；跳过后自动恢复，禁用后需手动启用。": "Não há limites se não houver regras ou se todas estiverem desativadas. Contas ignoradas se recuperam automaticamente; contas desativadas precisam ser reativadas manualmente.",
+  "添加提供商账号使用系统浏览器登录时，是否自动拉起默认浏览器": "Se o navegador padrão deve abrir automaticamente ao adicionar uma conta de provedor que entra pelo navegador do sistema",
   "清除余额查询凭证？": "Limpar as credenciais de consulta de saldo?",
   "清除已存 API Key？": "Limpar a API Key salva?",
   "清除已存密钥": "Limpar chave salva",

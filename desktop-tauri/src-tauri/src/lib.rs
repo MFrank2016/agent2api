@@ -25,6 +25,7 @@ mod account_export;
 mod assistant_image;
 mod backend;
 mod bridge;
+mod client_update;
 mod commands;
 mod desktop_client;
 mod deepseek_login;
@@ -358,7 +359,7 @@ fn create_main_window(app: &AppHandle, show_on_ready: bool) -> tauri::Result<tau
         .center()
         .maximized(true)
         .visible(false)
-        .initialization_script(bridge::bridge_js());
+        .initialization_script(bridge::bridge_js(&app.package_info().version.to_string()));
     if let Some(theme) = preferred_theme {
         builder = builder
             .theme(Some(theme))
@@ -408,20 +409,31 @@ pub fn ensure_main_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     create_main_window(app, true).ok()
 }
 
-/// 安装桌面端异步运行时（16 MiB 线程栈），避免沿用 Tauri 默认的 2 MiB 栈导致 Wasm 插件加载与长上下文大流式请求溢出。
-fn install_desktop_runtime() {
+/// 桌面端共享的 Tokio 运行时（16 MiB 线程栈），避免沿用 Tauri 默认的 2 MiB 栈导致 Wasm 插件加载与长上下文大流式请求溢出。
+static DESKTOP_RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> =
+    std::sync::OnceLock::new();
+
+fn desktop_runtime() -> &'static tokio::runtime::Runtime {
     // Tauri 要求传入的异步运行时底层对象在进程存活期间不得被销毁。
-    static DESKTOP_RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> =
-        std::sync::OnceLock::new();
     DESKTOP_RUNTIME.get_or_init(|| {
         let runtime =
             agent2api_server::build_runtime().expect("创建桌面端 Tokio 运行时失败");
         tauri::async_runtime::set(runtime.handle().clone());
         runtime
-    });
+    })
+}
+
+fn install_desktop_runtime() {
+    let _ = desktop_runtime();
 }
 
 pub fn run() {
+    if std::env::args_os().nth(1).is_some_and(|arg| {
+        arg == server::core::plugin_host::ANTIGRAVITY_MCP_BRIDGE_ARG
+    }) {
+        let code = server::core::plugin_host::run_antigravity_mcp_bridge();
+        std::process::exit(if code == std::process::ExitCode::SUCCESS { 0 } else { 1 });
+    }
     // 必须早于任何窗口、托盘、迁移或原生错误提示；之后只由 set_ui_locale 覆盖。
     native_ui::initialize_from_system();
     if let Some(code) = server::core::providers::subscriptions::dispatch_helper() {
@@ -515,6 +527,16 @@ pub fn run() {
             commands::update_progress,
             commands::cancel_update,
             commands::run_installer,
+            commands::update_install_preflight,
+            commands::open_update_download_dir,
+            client_update::client_update_status,
+            client_update::client_update_check,
+            client_update::client_update_get_channels,
+            client_update::client_update_set_channels,
+            client_update::client_update_download,
+            client_update::client_update_progress,
+            client_update::client_update_cancel,
+            client_update::client_run_installer,
             commands::set_window_theme,
             commands::set_zoom,
             native_ui::set_ui_locale,
@@ -529,6 +551,8 @@ pub fn run() {
         ]))
         .setup(|app| {
             let handle = app.handle().clone();
+            server::core::update::set_desktop_shell(true);
+            remote::set_client_version(handle.package_info().version.to_string());
             panel_session::initialize(&handle);
 
             // ── 第一步：一次性配置目录迁移（`~/.workbuddy-proxy` → `~/.agent2api`）──
@@ -675,11 +699,13 @@ pub fn run() {
 
             if remote::remote() {
                 startup::stop(); // 纯客户端不初始化本机数据库、插件、定时任务或监听端口。
+                remote::client_collectors_sync::spawn_background_loop();
                 return Ok(());
             }
 
             // 后端负责维护任务的持久化排期，桌面壳不额外触发刷新。
-            tauri::async_runtime::spawn(async move {
+            // 显式投递到配置了大栈的 desktop_runtime，避免极端情况下落到 Tauri 默认小栈上。
+            desktop_runtime().spawn(async move {
                 let started = backend::ensure_ready(&handle).await;
                 exit::startup_result(&handle, started);
             });
