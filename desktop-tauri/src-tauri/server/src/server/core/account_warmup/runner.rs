@@ -582,7 +582,14 @@ pub fn spawn(store: AccountStore, upstream: UpstreamService) {
                     WarmupScheduleMode::OnReset => {
                         if now.saturating_sub(state.last_scan_at) >= ON_RESET_SCAN_MS {
                             config::update_state(|s| s.last_scan_at = now);
-                            if has_any_ready_on_reset(&store, &cfg, &state, now) {
+                            // 这里要读全量账号（逐条解密，数百毫秒到数秒）：放到阻塞池，
+                            // 不占 tokio worker —— 否则每轮都会把 /health 与账号接口卡住。
+                            let probe_store = store.clone();
+                            let probe_cfg = cfg.clone();
+                            let ready = crate::server::core::blocking::run(move || {
+                                has_any_ready_on_reset(&probe_store, &probe_cfg, &state, now)
+                            }).await.unwrap_or(false);
+                            if ready {
                                 let _ = launch_scheduled_or_full(store.clone(), upstream.clone(), false);
                             }
                         }
