@@ -1260,6 +1260,7 @@ mod tests {
             ConnectionGuard::new(Connections::new()),
             Arc::new(usage::RequestTelemetry::new()),
             FramePolicy::default(),
+            None,
         );
         let output = drain(stream).await;
         let error_at = output
@@ -1299,6 +1300,7 @@ mod tests {
             ConnectionGuard::new(Connections::new()),
             telemetry.clone(),
             FramePolicy::default(),
+            None,
         );
         let output = drain(stream).await;
         let _ = producer.await;

@@ -508,17 +508,17 @@ mod tests {
     }
 
     /// 上游依次给出 `first`、`after` 两个分片，之后永远挂起。
-    fn response(first: Bytes, after: Bytes, polls: &Arc<AtomicUsize>, dropped: &Arc<AtomicBool>) -> reqwest::Response {
+    fn response(first: Bytes, after: Bytes, polls: &Arc<AtomicUsize>, dropped: &Arc<AtomicBool>) -> wreq::Response {
         let upstream = EndlessUpstream {
             items: vec![first, after].into_iter(),
             polls: polls.clone(),
             dropped: dropped.clone(),
         };
-        reqwest::Response::from(
+        wreq::Response::from(
             axum::http::Response::builder()
                 .status(200)
                 .header("content-type", "text/event-stream")
-                .body(reqwest::Body::wrap_stream(upstream))
+                .body(wreq::Body::wrap_stream(upstream))
                 .expect("测试夹具的响应构造不应失败"),
         )
     }

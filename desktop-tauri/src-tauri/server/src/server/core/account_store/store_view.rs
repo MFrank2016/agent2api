@@ -215,8 +215,18 @@ impl AccountStore {
     /// 签到中心、成长页…）。没装插件时插件家的账号不出现 —— 用户明确要的是
     /// 「插件不在，这家就不存在」；数据仍在库里，装上插件原样回来。
     pub fn list_visible_accounts(&self) -> Value {
-        let state = self.read_state();
-        self.snapshot(&state, Visibility::UserFacing)
+        self.list_snapshot(Visibility::UserFacing)
+    }
+
+    /// 账号快照的短窗口缓存：同一份账号数据（revision 不变）在 2 秒内被列表、
+    /// 健康检查、路由与后台扫描各读一遍时只读一次库 —— 全量读 330 行并逐条
+    /// AES 解密是数百毫秒到数秒，重复做会把 tokio 工作线程吃满、拖慢 /health。
+    /// 账号写入会推进 revision，所以缓存不会让刚改完的账号读不到。
+    fn list_snapshot(&self, visibility: Visibility) -> Value {
+        if let Some(value) = self.cached_list_snapshot(visibility) { return value; }
+        let value = self.snapshot(&self.read_state(), visibility);
+        self.store_list_snapshot(visibility, &value);
+        value
     }
 
     /// 按 id 读取并投影单条账号的公开形态（不做展示过滤，供维护快照复用）。

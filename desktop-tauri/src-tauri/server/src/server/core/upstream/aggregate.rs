@@ -688,8 +688,13 @@ mod tests {
     async fn an_oversized_line_is_rejected_with_502_at_the_line_buffer_limit() {
         let oversized = bytes::Bytes::from(vec![b'a'; MAX_LINE_BYTES + 1]);
         let frames = futures::stream::iter(vec![Ok::<_, std::io::Error>(oversized)]);
-        let result =
-            aggregate_frame_stream(Box::pin(frames), Arc::new(RequestTelemetry::new()), FramePolicy::default()).await;
+        let result = aggregate_frame_stream(
+            Box::pin(frames),
+            Arc::new(RequestTelemetry::new()),
+            FramePolicy::default(),
+            None,
+        )
+        .await;
         match result {
             Err(error) => {
                 assert_eq!(error.status_code, 502);

@@ -33,6 +33,7 @@ pub(crate) use task_guard::TaskStoreError;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -99,6 +100,11 @@ pub struct AccountStore {
 
 struct Inner {
     pub(super) cache: super::snapshot::SnapshotCache,
+    /// 账号列表快照缓存：(revision, 可见性, 生成时刻, 快照)。同一份账号数据在 2 秒内
+    /// 被列表、健康检查、路由与后台扫描各读一遍时只读一次库 —— 全量读 330 行并逐条
+    /// AES 解密是数百毫秒到数秒，重复做会把 tokio 工作线程吃满、拖慢 /health。
+    /// 账号写入会推进 revision，因此不会让刚改完的账号读不到。
+    list_cache: Mutex<Option<(u64, super::store_view::Visibility, Instant, Value)>>,
     validation: Mutex<Option<crate::server::core::providers::catalog::ValidationCache>>,
     /// SQLite 句柄。`None` = 数据库打开失败（启动时已记日志）。
     ///
@@ -148,7 +154,7 @@ impl AccountStore {
             None => crate::server::config::config_dir().join(crate::server::db::FILE_NAME),
         };
         Self {
-            inner: Arc::new(Inner { db, file_path, lock: Mutex::new(()), cache: Default::default(), validation: Mutex::new(None) }),
+            inner: Arc::new(Inner { db, file_path, lock: Mutex::new(()), cache: Default::default(), list_cache: Mutex::new(None), validation: Mutex::new(None) }),
         }
     }
 
@@ -189,6 +195,25 @@ impl AccountStore {
 
     pub(super) fn snapshot_cache(&self) -> &super::snapshot::SnapshotCache {
         &self.inner.cache
+    }
+
+    /// 账号列表快照缓存命中（见 `Inner::list_cache` 的说明）：
+    /// revision 不变且未超时才算命中。
+    pub(super) fn cached_list_snapshot(&self, visibility: crate::server::core::account_store::store_view::Visibility) -> Option<Value> {
+        let revision = self.database()?.account_revision();
+        let cache = self.inner.list_cache.lock().ok()?;
+        let (cached_revision, cached_visibility, at, value) = cache.as_ref()?;
+        (*cached_revision == revision
+            && *cached_visibility == visibility
+            && at.elapsed() < Duration::from_secs(2))
+        .then(|| value.clone())
+    }
+
+    pub(super) fn store_list_snapshot(&self, visibility: crate::server::core::account_store::store_view::Visibility, value: &Value) {
+        let Some(revision) = self.database().map(|db| db.account_revision()) else { return };
+        if let Ok(mut cache) = self.inner.list_cache.lock() {
+            *cache = Some((revision, visibility, Instant::now(), value.clone()));
+        }
     }
 
     pub(crate) fn validation_cache(&self) -> &Mutex<Option<crate::server::core::providers::catalog::ValidationCache>> {

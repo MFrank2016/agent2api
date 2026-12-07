@@ -415,6 +415,7 @@ mod tests {
             username: String::new(),
             password: String::new(),
             label: "test".into(),
+            no_reuse: false,
             non_direct: false,
         }
     }

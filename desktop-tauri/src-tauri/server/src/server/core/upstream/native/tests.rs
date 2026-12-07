@@ -339,7 +339,7 @@ async fn checked_responses_limit_is_attempt_local_and_preserves_retry_after() {
         let wire = prelude.clone() + &failure;
         let response = axum::http::Response::builder().status(200)
             .header("content-type", "text/event-stream").header("retry-after-ms", "21000")
-            .body(reqwest::Body::wrap_stream(source(chunks(&wire, 1)))).unwrap().into();
+            .body(wreq::Body::wrap_stream(source(chunks(&wire, 1)))).unwrap().into();
         let telemetry = Arc::new(RequestTelemetry::new());
         let capture = Arc::new(TrafficCapture::begin("responses-early-limit"));
         telemetry.set_capture(capture.clone());
@@ -559,8 +559,8 @@ async fn responses_sse_without_event_stream_header_works_for_stream_and_nonstrea
             if let Some(ct) = content_type {
                 builder = builder.header("content-type", ct);
             }
-            let response: reqwest::Response = builder
-                .body(reqwest::Body::wrap_stream(source(chunks(&wire, 1))))
+            let response: wreq::Response = builder
+                .body(wreq::Body::wrap_stream(source(chunks(&wire, 1))))
                 .unwrap()
                 .into();
             let telemetry = Arc::new(RequestTelemetry::new());
@@ -605,9 +605,9 @@ async fn responses_sse_without_event_stream_header_works_for_stream_and_nonstrea
         "response.created",
         json!({"sequence_number":0,"response":{"id":"resp_live","model":"gpt-6.1-sol","status":"in_progress","output":[]}}),
     );
-    let response: reqwest::Response = axum::http::Response::builder()
+    let response: wreq::Response = axum::http::Response::builder()
         .status(200)
-        .body(reqwest::Body::wrap_stream(
+        .body(wreq::Body::wrap_stream(
             source(vec![Bytes::from(first.clone())]).chain(futures::stream::pending()),
         ))
         .unwrap()
@@ -642,9 +642,9 @@ async fn responses_sse_without_event_stream_header_works_for_stream_and_nonstrea
 #[tokio::test]
 async fn data_only_sse_with_heartbeat_and_bom_without_header_is_detected() {
     let wire = "\u{feff}: keepalive\r\n\r\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_2\",\"model\":\"wire\",\"status\":\"in_progress\",\"output\":[]}}\r\n\r\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"model\":\"wire\",\"status\":\"completed\",\"output\":[]}}\r\n\r\n";
-    let response: reqwest::Response = axum::http::Response::builder()
+    let response: wreq::Response = axum::http::Response::builder()
         .status(200)
-        .body(reqwest::Body::wrap_stream(source(chunks(wire, 3))))
+        .body(wreq::Body::wrap_stream(source(chunks(wire, 3))))
         .unwrap()
         .into();
     let output = receive(
@@ -673,7 +673,7 @@ async fn non_sse_html_and_empty_200_return_502_with_content_type_and_keep_captur
         if let Some(ct) = ct {
             builder = builder.header("content-type", ct);
         }
-        let response: reqwest::Response = builder.body(html).unwrap().into();
+        let response: wreq::Response = builder.body(html).unwrap().into();
         let telemetry = Arc::new(RequestTelemetry::new());
         let capture = Arc::new(TrafficCapture::begin("html-200"));
         telemetry.set_capture(capture.clone());
@@ -695,7 +695,7 @@ async fn non_sse_html_and_empty_200_return_502_with_content_type_and_keep_captur
         assert_eq!(capture.captured_body(), if ct.is_some() { "[redacted]" } else { html });
     }
 
-    let response: reqwest::Response = axum::http::Response::builder()
+    let response: wreq::Response = axum::http::Response::builder()
         .status(200)
         .body("")
         .unwrap()

@@ -783,19 +783,20 @@ mod tests {
             Ok::<_, std::convert::Infallible>(bytes::Bytes::copy_from_slice(first)),
             Ok(bytes::Bytes::copy_from_slice(second)),
         ]);
-        let response = reqwest::Response::from(
+        let response = wreq::Response::from(
             axum::http::Response::builder()
                 .status(200)
                 .header("content-type", "text/event-stream")
-                .body(reqwest::Body::wrap_stream(chunks))
+                .body(wreq::Body::wrap_stream(chunks))
                 .unwrap(),
         );
         let transport = super::super::request::TransportRequest {
             url: String::new(),
             headers: Vec::new(),
             payload: String::new(),
-            proxy: None,
+            egress: crate::server::core::proxies::AccountEgress::Direct,
             system_proxy_when_unset: false,
+            mask_session: None,
         };
         let telemetry = Arc::new(RequestTelemetry::new());
 

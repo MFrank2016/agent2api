@@ -204,11 +204,11 @@ mod tests {
             polls: polls.clone(),
             dropped: dropped.clone(),
         };
-        let response = reqwest::Response::from(
+        let response = wreq::Response::from(
             axum::http::Response::builder()
                 .status(200)
                 .header("content-type", "text/event-stream")
-                .body(reqwest::Body::wrap_stream(upstream))
+                .body(wreq::Body::wrap_stream(upstream))
                 .expect("测试夹具的响应构造不应失败"),
         );
         let telemetry = Arc::new(RequestTelemetry::new());
