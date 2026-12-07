@@ -92,9 +92,9 @@ impl AccountStore {
         }
         // 只有「TTL 到期」而账号数据与目录都没变：先给上一份快照，后台重建。
         // 账号/目录真的变了仍走同步重建 —— 刚写入的账号必须立刻可见。
-        // 账号数据与日期都没变（只是目录 generation 变了或 TTL 到期）→ 旧快照仍可用于
-        // 这一拍：账号写入会推进 revision、跨天会换 beijing_day，二者都走同步重建，
-        // 「刚改完的账号」仍然立刻可见。
+        // 只有账号数据本身变化（revision）或跨天（beijing_day）才同步重建；
+        // 插件目录 metadata 变化与 TTL 到期都先给旧快照、后台重建 —— 重建要
+        // 读全量账号并逐条解密（数百毫秒到数秒），同步做会把所有请求卡住。
         let expired_only = cache.state.read().ok().and_then(|state| {
             state.as_ref().filter(|cached| {
                 cached.revision == revision && cached.beijing_day == beijing_day
