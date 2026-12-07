@@ -18,7 +18,16 @@ export function invalidateAccountDetails(ids: readonly string[]): void {
   if (changed) detailsRevision++
 }
 
-const signatureOf = (account: AccountRecord): string => JSON.stringify([account.updatedAt, account.priority, account.enabled, account.name, account.nickname, account.displayName, account.email, account.available, account.rateLimits, account.routingCooldowns, account.needsRelogin, account.upstreamCooldownUntil, account.upstreamBlockedReason])
+// 列表索引与详情响应对同一字段的「缺失 / 空串 / null」表示不一致（上游新增字段尤其如此）：
+// 不归一化就会让两边指纹永远不相等，每轮都判详情过期 → 无限重拉、重渲染，滚动位置也被顶回顶部。
+const signatureValue = (value: unknown): unknown =>
+  value === undefined || value === null || value === '' ? null : value
+const signatureOf = (account: AccountRecord): string => JSON.stringify([
+  account.updatedAt, account.priority, account.enabled, account.name, account.nickname,
+  account.displayName, account.email, account.available, account.rateLimits,
+  account.routingCooldowns, account.needsRelogin, account.upstreamCooldownUntil,
+  account.upstreamBlockedReason,
+].map(signatureValue))
 
 export function accountDetailsCurrent(index: AccountRecord): boolean {
   return index.detailsLoaded !== false || details.get(index.id)?.signature === signatureOf(index)
@@ -48,7 +57,7 @@ export function cacheAccountDetails(accounts: AccountRecord[]): AccountRecord[] 
   return accounts.map(account => {
     const signature = signatureOf(account)
     const saved = details.get(account.id)
-    const fresh = saved && JSON.stringify(saved.account) === JSON.stringify(account) ? saved.account : { ...account, detailsLoaded: true }
+    const fresh = saved && signatureOf(saved.account) === signature ? saved.account : { ...account, detailsLoaded: true }
     if (saved && typeof fresh.listLimited !== 'boolean' && typeof saved.account.listLimited === 'boolean') {
       fresh.listLimited = saved.account.listLimited
     }

@@ -604,8 +604,24 @@ where
             "dynamicLogin": crate::server::core::plugin_host::dynamic_login(&id),
         }));
     }
-    // 缺插件的残留账号仍不列，记录留在账号库里等待执行体恢复。
-    let _ = account_providers;
+    // 第 3 类：自定义提供商（`custom-` 前缀）。它们不在 PROVIDERS / 插件注册表里，
+    // 但账号页要按家分组显示 —— 少这一类时分组标题只能退化成 `custom-<id>`。
+    for id in account_providers {
+        if !id.starts_with(crate::server::core::custom_providers::ID_PREFIX) || known(&list, id) {
+            continue;
+        }
+        let Some(label) = crate::server::core::custom_providers::label_of(id) else { continue };
+        list.push(json!({
+            "id": id,
+            "label": label,
+            "count": count(id),
+            "category": "custom",
+            "source": "custom",
+            "loginAvailable": false,
+            "userAgentOverridable": user_agent_overridable(id),
+            "dynamicLogin": false,
+        }));
+    }
     list
 }
 
