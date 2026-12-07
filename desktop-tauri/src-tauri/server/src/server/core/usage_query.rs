@@ -611,11 +611,9 @@ async fn sweep_due(store: &AccountStore) {
         enforce_token_disable(store, &all_accounts, now);
     }
     let records = usage_records::cached_snapshot();
-    let candidates: Vec<(Value, i64, i64)> = match resolve_batch_targets(store, None, None) {
-        Ok((targets, _skipped)) => targets,
-        Err(_) => return, // 目标集合解析失败（库不可用等）：这一轮什么都不做
-    }
+    let candidates: Vec<(Value, i64, i64)> = all_accounts
     .into_iter()
+    .filter(|account| account.get("available").and_then(Value::as_bool).unwrap_or(true))
     .filter(supports_usage)
     .filter(|account| !crate::server::core::plugin_host::operations::active_for_provider(
         account.get("provider").and_then(Value::as_str).unwrap_or("")))
