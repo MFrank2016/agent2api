@@ -82,14 +82,38 @@ impl RoutingSnapshot {
 
 impl AccountStore {
     pub(crate) fn routing_snapshot(&self) -> Arc<RoutingSnapshot> {
-        let Some(db) = self.database() else { return empty() };
+        let Some(db) = self.database().cloned() else { return empty() };
         let cache = self.snapshot_cache();
+        let revision = db.account_revision();
         let metadata = crate::server::core::providers::catalog::generation();
         let beijing_day = crate::server::core::beijing::today_key();
-        if let Some(snapshot) = fresh(cache, db.account_revision(), metadata, &beijing_day) {
+        if let Some(snapshot) = fresh(cache, revision, metadata, &beijing_day) {
             return snapshot;
         }
-        crate::server::core::blocking::in_place(|| self.build_routing_snapshot(db))
+        // 只有「TTL 到期」而账号数据与目录都没变：先给上一份快照，后台重建。
+        // 账号/目录真的变了仍走同步重建 —— 刚写入的账号必须立刻可见。
+        let expired_only = cache.state.read().ok().and_then(|state| {
+            state.as_ref().filter(|cached| {
+                cached.revision == revision
+                    && cached.metadata == metadata
+                    && cached.beijing_day == beijing_day
+            }).map(|cached| cached.snapshot.clone())
+        });
+        if let Some(snapshot) = expired_only {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                if let Ok(guard) = cache.build.try_lock() {
+                    let store = self.clone();
+                    crate::spawn_task(async move {
+                        let _ = crate::server::core::blocking::run(move || {
+                            store.build_routing_snapshot(&db)
+                        }).await;
+                    });
+                    drop(guard);
+                }
+            }
+            return snapshot;
+        }
+        crate::server::core::blocking::in_place(|| self.build_routing_snapshot(&db))
     }
 
     fn build_routing_snapshot(&self, db: &crate::server::db::Db) -> Arc<RoutingSnapshot> {
@@ -191,7 +215,9 @@ fn fresh(cache: &SnapshotCache, revision: u64, metadata: u64, beijing_day: &str)
     (cached.revision == revision
         && cached.metadata == metadata
         && cached.beijing_day == beijing_day
-        && cached.checked_at.elapsed() < Duration::from_secs(1))
+        // 账号写入会推进 revision、目录变化会推进 metadata，二者都已覆盖「改完立刻可见」；
+        // 这里的 TTL 只是兜底重扫，1 秒会让重扫（数秒）永远追不上并持续占满一个核。
+        && cached.checked_at.elapsed() < Duration::from_secs(30))
     .then(|| cached.snapshot.clone())
 }
 
