@@ -1371,9 +1371,11 @@ async fn the_last_resort_selector_skips_hard_resting_accounts() {
     let keys = rotate::CooldownKeys::new("m-rest");
     let providers = [PROVIDER];
     let routing = crate::server::core::upstream::route_context::RequestRouting::capture("m-rest", &service.store);
-    let target = rotate::select_target_account(&service, &providers, &keys, &[], None, "", &routing)
-        .await
-        .expect("兜底应当能选出未被硬休息的账号");
+    let rotate::SelectOutcome::Target(target) =
+        rotate::select_target_account(&service, &providers, &keys, &[], None, "", &routing)
+            .await
+            .expect("兜底应当能选出未被硬休息的账号")
+    else { panic!("兜底选择器应给出目标账号") };
     assert_eq!(
         target.account_id.as_deref(),
         Some(healthy.as_str()),
@@ -1381,7 +1383,7 @@ async fn the_last_resort_selector_skips_hard_resting_accounts() {
     );
 
     // 钉住（模型测试）是既有例外：点名硬休息账号时仍要让它发一次。
-    let pinned = rotate::select_target_account(
+    let rotate::SelectOutcome::Target(pinned) = rotate::select_target_account(
         &service,
         &providers,
         &keys,
@@ -1391,7 +1393,8 @@ async fn the_last_resort_selector_skips_hard_resting_accounts() {
         &routing,
     )
     .await
-    .expect("钉住的账号应当照常被选中");
+    .expect("钉住的账号应当照常被选中")
+    else { panic!("钉住的账号应被选中") };
     assert_eq!(
         pinned.account_id.as_deref(),
         Some(rested.as_str()),

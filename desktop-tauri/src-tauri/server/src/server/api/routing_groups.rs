@@ -132,12 +132,13 @@ fn preview_json(state: &ServerState, payload: Preview) -> Value {
             account, &keys.for_account(account), &facts, &counters, now, &mut free_cache,
         ))
         .map(routing_groups::attempt_key).collect();
+    let rpm_blocked = state.upstream().rpm_blocked_accounts(&candidates, now);
+    let max_accounts = routing::max_accounts_by_provider(&candidates);
+    let rpm_used = state.upstream().rate_limiter().used_snapshot();
     let strategies = config::routing_strategy_settings();
     let routing_state = state.upstream().routing();
     let balances: std::collections::HashMap<String, f64> = crate::server::core::usage_records::balance_facts()
         .into_iter().filter_map(|(id, fact)| fact.remaining.map(|v| (id, v))).collect();
-    let rpm_blocked = state.upstream().rpm_blocked_accounts(&candidates, now);
-    let max_accounts = routing::max_accounts_by_provider(&candidates);
     let meta = routing::PlanMeta {
         strategies: &strategies,
         state: &routing_state,
@@ -154,6 +155,7 @@ fn preview_json(state: &ServerState, payload: Preview) -> Value {
         rpm_blocked: &rpm_blocked,
         max_accounts: &max_accounts,
         sticky_beats_order: settings.priority.sticky_beats_order(),
+        rpm_used: Some(&rpm_used),
     };
     let mut plan = routing::plan_route(&candidates, &keys, &counts, &[], now, &meta);
     if payload.fail_first {

@@ -1,6 +1,7 @@
 ﻿import { apiCall } from './client'
 import { locale } from './i18n'
 import type { UsageQueryRow } from '../../../ui-shared/usage-query-state'
+import type { UsageQuerySettings } from '../../../ui-shared/usage-query-settings'
 
 /* ─── 会话与账号 ─────────────────────────────────────────── */
 
@@ -63,6 +64,10 @@ export type Account = {
     host?: string
     port?: number | null
   } | null
+  maxConcurrent?: number
+  maxRpm?: number
+  rpmWaitSeconds?: number
+  usageQuery?: Partial<UsageQuerySettings>
   [key: string]: unknown
 }
 
@@ -123,7 +128,16 @@ export function setAccountEnabled(id: string, enabled: boolean): Promise<unknown
 
 export function updateAccountPatch(
   id: string,
-  patch: { name?: string; enabled?: boolean; priority?: number; proxy?: unknown },
+  patch: {
+    name?: string
+    enabled?: boolean
+    priority?: number
+    proxy?: unknown
+    maxConcurrent?: number
+    maxRpm?: number
+    rpmWaitSeconds?: number
+    usageQuery?: UsageQuerySettings
+  },
 ): Promise<unknown> {
   return apiCall(`/api/accounts/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch })
 }
@@ -545,6 +559,7 @@ export type ManageModel = {
   aliases?: string[]
   supports_image_generation?: boolean
   supports_image_editing?: boolean
+  effectiveProtocol?: string
   supports_embeddings?: boolean
   supports_rerank?: boolean
   supports_decisions?: boolean
@@ -602,20 +617,34 @@ export function removeModelMapping(payload: {
   return apiCall<ManageView>('/api/models/mappings/remove', { method: 'POST', body: payload })
 }
 
+export type ModelTestImage = {
+  id: string
+  url?: string
+  mime?: string
+  width?: number
+  height?: number
+  revised_prompt?: string
+}
+
 export type ModelTestResponse = {
   ok?: boolean
   success?: boolean
   status?: number
   durationMs?: number
+  duration_ms?: number
   firstByteMs?: number
   firstResponseMs?: number
   accountId?: string
+  account_id?: string
   accountName?: string
+  account_name?: string
   provider?: string
   model?: string
+  protocol?: string
   reply?: string
   content?: string
   reasoning?: string
+  images?: ModelTestImage[]
   error?: string
   usage?: { promptTokens?: number; completionTokens?: number; totalTokens?: number }
 }
@@ -626,7 +655,19 @@ export function testModelOnline(
     model: string
     account_id?: string
     prompt?: string
-    protocol?: 'chat_completions' | 'responses' | 'anthropic' | 'gemini' | 'embeddings' | 'rerank' | 'decisions' | 'systemone'
+    size?: string
+    images?: string[]
+    protocol?:
+      | 'chat_completions'
+      | 'responses'
+      | 'anthropic'
+      | 'gemini'
+      | 'images_generations'
+      | 'images_edits'
+      | 'embeddings'
+      | 'rerank'
+      | 'decisions'
+      | 'systemone'
   },
   signal?: AbortSignal,
 ): Promise<ModelTestResponse> {
@@ -710,6 +751,21 @@ export type KeyUsageSnapshot = {
   exceededReason?: string | null
 }
 
+export type KeyAccountOption = {
+  id: string
+  name?: string
+  provider: string
+  providerLabel?: string
+  enabled?: boolean
+}
+
+export type KeyRoutingGroupOption = {
+  id: string
+  name: string
+  model: string
+  memberCount?: number
+}
+
 export type GatewayKey = {
   id?: string
   name?: string
@@ -718,6 +774,8 @@ export type GatewayKey = {
   enabled?: boolean
   createdAt?: number
   allowedProviders?: string[]
+  allowedAccounts?: string[]
+  allowedRoutingGroups?: string[]
   allowedModels?: string[]
   maxConcurrent?: number | null
   inFlight?: number
@@ -729,6 +787,8 @@ export type KeysPayload = {
   keys?: GatewayKey[]
   authRequired?: boolean
   providers?: ProviderSummary[]
+  accounts?: KeyAccountOption[]
+  routingGroups?: KeyRoutingGroupOption[]
   modelsByProvider?: Record<string, string[]>
 }
 
@@ -740,6 +800,8 @@ export function createKey(payload: {
   name: string
   key?: string
   allowedProviders: string[]
+  allowedAccounts?: string[]
+  allowedRoutingGroups?: string[]
   allowedModels: string[]
   maxConcurrent?: number | null
   usageLimit?: KeyUsageLimit | null
@@ -753,6 +815,8 @@ export function updateKey(
     name?: string
     enabled?: boolean
     allowedProviders?: string[]
+    allowedAccounts?: string[]
+    allowedRoutingGroups?: string[]
     allowedModels?: string[]
     maxConcurrent?: number | null
     usageLimit?: KeyUsageLimit | null

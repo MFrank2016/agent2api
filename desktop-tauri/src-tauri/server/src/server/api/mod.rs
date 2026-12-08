@@ -143,7 +143,9 @@ pub mod model_meta;
 pub mod model_pricing;
 // 模型测试（模型管理页操作列的「测试」）：挂管理面、走真实转发链路，
 // 只把候选收窄到「这一家 × 这一个账号」并把流量标成测试，见该文件模块头
+pub mod model_fingerprint;
 pub mod model_test;
+mod model_test_images;
 pub mod models;
 pub mod notifications;
 // Loomy 新手任务的查询 / 一键领取（签到后在界面弹窗），见该文件模块头
@@ -230,6 +232,7 @@ pub mod session;
 pub mod sidebar_layout;
 pub mod stats_api;
 pub mod storage_api;
+pub mod stream_keepalive;
 pub mod timeouts_api;
 // 剥离响应开头思考标签的开关（GET/PUT /api/think-strip）：与 /api/keepalive-strip
 // 同形的单开关端点，判据与执行链在 `core::middleware::think_tags`，见该文件模块头
@@ -239,6 +242,8 @@ pub mod think_strip;
 pub mod travel;
 pub mod update;
 pub mod upgrade_api;
+// 余额自动查询全局调度策略（GET/PUT /api/usage-schedule）
+pub mod usage_schedule;
 // 活动套餐通道的人机验证令牌池（界面铸造 → 网关消费），见该文件模块头
 pub mod zcode_captcha;
 // 令牌池的**补货节奏**设置（目标 / 轮询间隔 / 单轮上限），见该文件模块头

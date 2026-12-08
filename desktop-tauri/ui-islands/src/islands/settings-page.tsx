@@ -122,6 +122,9 @@ import {
   saveDeveloperRoleCompat,
   saveReasoningCollapse,
   saveTimeoutField,
+  clearStreamKeepaliveError,
+  reloadStreamKeepalive,
+  saveStreamKeepalive,
   saveToggle,
   saveThinkStrip,
   saveProviderOption,
@@ -169,6 +172,7 @@ import {
 import { SanitizePanel } from "./settings-sanitize";
 import { MaskingPanel } from "./settings-masking";
 import { WebToolsPanel } from "./settings-web-tools";
+import { UsageSchedulePanel } from "./settings-usage-schedule";
 import { ClientIdentificationPanel } from "../../../ui-shared/client-identification-panel";
 import { useLoginNoAutoOpen } from "../../../ui-shared/login-browser-prefs";
 import { PrivacyPanel } from "./settings-privacy";
@@ -179,6 +183,7 @@ import { clientIdentificationApi } from "./settings-client-identification";
 // ui/sidebar-layout.js（经典脚本，主侧边栏渲染与这里共用同一份），见该文件的模块头
 import { SidebarPane } from "./sidebar-pane";
 import { setAboutTab } from "./about-tab-state";
+import { OnboardingSettingsCard } from "../onboarding/onboarding-wizard";
 import {
   searchSettings,
   type SettingsSearchEntry,
@@ -515,6 +520,8 @@ function GeneralPane({ snap }: { snap: SettingsSnapshot }) {
           </div>
         </CardContent>
       </Card>
+
+      <OnboardingSettingsCard />
     </>
   );
 }
@@ -1083,6 +1090,101 @@ function ProviderOptionsPanel({ snap }: { snap: SettingsSnapshot }) {
   );
 }
 
+function StreamKeepalivePanel({ snap }: { snap: SettingsSnapshot }) {
+  const state = snap.streamKeepalive;
+  const busy = snap.busy === "streamKeepalive";
+  const [draft, setDraft] = React.useState(String(state.seconds));
+  React.useEffect(() => {
+    setDraft(String(state.seconds));
+  }, [state.seconds, state.status]);
+  const seconds = Number(draft);
+  const valid =
+    Number.isInteger(seconds) && seconds >= state.min && seconds <= state.max;
+  return (
+    <Card render={<section />} className="panel">
+      <PanelHead
+        title={t("心跳保活")}
+        tip={TIPS.streamKeepalive}
+        badge={
+          state.status === "ready" ? (
+            <StatusBadge tone={state.enabled ? "ok" : "idle"}>
+              {state.enabled ? t("已开启") : t("已关闭")}
+            </StatusBadge>
+          ) : state.status === "unavailable" ? (
+            <StatusBadge tone="bad">{t("读取失败")}</StatusBadge>
+          ) : (
+            <StatusBadge tone="idle">{t("检测中…")}</StatusBadge>
+          )
+        }
+        actions={
+          <Button
+            id="btn-stream-keepalive-reload"
+            variant="outline"
+            disabled={busy || state.status === "loading"}
+            onClick={() => void reloadStreamKeepalive()}
+          >
+            {t("重新读取")}
+          </Button>
+        }
+      />
+      <CardContent className="panel-body">
+        <div className="retention-list">
+          <SwitchRow
+            id="settings-stream-keepalive"
+            label={t("启用流式心跳保活")}
+            tip={TIPS.streamKeepalive}
+            checked={state.enabled}
+            disabled={busy || state.status !== "ready"}
+            onCheckedChange={(next) => {
+              clearStreamKeepaliveError();
+              void saveStreamKeepalive({ enabled: next });
+            }}
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              id="settings-stream-keepalive-seconds"
+              className="w-[110px] font-mono text-[13px]"
+              type="number"
+              min={state.min}
+              max={state.max}
+              aria-label={t("心跳间隔")}
+              value={draft}
+              disabled={busy || state.status !== "ready"}
+              onChange={(event) => {
+                clearStreamKeepaliveError();
+                setDraft(event.target.value);
+              }}
+            />
+            <span className="text-muted-foreground">{t("秒")}</span>
+            <Button
+              disabled={
+                busy ||
+                state.status !== "ready" ||
+                !valid ||
+                seconds === state.seconds
+              }
+              onClick={() => void saveStreamKeepalive({ seconds })}
+            >
+              {t("保存")}
+            </Button>
+          </div>
+        </div>
+        {state.saveError ? (
+          <div className="hint text-destructive" role="alert">
+            {state.saveError}
+          </div>
+        ) : null}
+        <div className="hint retention-note">
+          {t(
+            "静默超过该时长时：SSE 发送 `: keepalive` 注释行，WebSocket 发送 Ping 帧，不进入业务事件。范围 {min}~{max} 秒。",
+            { min: state.min, max: state.max },
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 function GatewayPane({
   snap,
   panels,
@@ -1119,6 +1221,8 @@ function GatewayPane({
           <div className="hint retention-note">{NOTES.queue}</div>
         </CardContent>
       </Card>
+
+      <StreamKeepalivePanel snap={snap} />
 
       <Card render={<section />} className="panel">
         <PanelHead
@@ -1759,9 +1863,9 @@ function AccountPane({ snap }: { snap: SettingsSnapshot }) {
   const initial = (account.username?.trim().slice(0, 1) || "A").toUpperCase();
 
   async function onLogout(): Promise<void> {
-    setLoggingOut(true)
-    const ok = await panelLogout()
-    if (!ok) setLoggingOut(false)
+    setLoggingOut(true);
+    const ok = await panelLogout();
+    if (!ok) setLoggingOut(false);
   }
 
   return (
@@ -1880,23 +1984,23 @@ function AccountPane({ snap }: { snap: SettingsSnapshot }) {
 
       {/* 面板登录：仅网页端（桌面壳的面板跟着应用走，没有「登录面板」的概念） */}
       {snap.panelLogin ? (
-        <Card render={<section />} className='panel' id='panel-login-section'>
+        <Card render={<section />} className="panel" id="panel-login-section">
           <CardHeader>
-            <CardTitle>{t('面板登录')}</CardTitle>
+            <CardTitle>{t("面板登录")}</CardTitle>
             <CardAction>
               <Button
-                id='btn-panel-logout'
-                variant='outline'
-                size='sm'
+                id="btn-panel-logout"
+                variant="outline"
+                size="sm"
                 disabled={loggingOut}
                 onClick={() => void onLogout()}
               >
-                {t('退出登录')}
+                {t("退出登录")}
               </Button>
             </CardAction>
           </CardHeader>
-          <CardContent className='flex flex-col gap-3'>
-            <div className='hint'>{NOTES.panelLogin}</div>
+          <CardContent className="flex flex-col gap-3">
+            <div className="hint">{NOTES.panelLogin}</div>
           </CardContent>
         </Card>
       ) : null}
@@ -2001,8 +2105,7 @@ function DataPane({ snap }: { snap: SettingsSnapshot }) {
               )}
               checked={snap.retention.requestLogEnabled}
               disabled={
-                snap.retention.status !== "ready" ||
-                snap.busy === "retention"
+                snap.retention.status !== "ready" || snap.busy === "retention"
               }
               onCheckedChange={(next) => void saveRequestLogEnabled(next)}
             />
@@ -2378,9 +2481,9 @@ function PasswordDialog({
  * 依赖 `category`：切到「网关」分类时重拉一次，用户刚装完插件切回来
  * 就能看到新面板。
  */
-let cachedAdminPanels: Set<string> | null = null
-let cachedAdminPanelsRev = ''
-let cachedAdminPanelsAt = 0
+let cachedAdminPanels: Set<string> | null = null;
+let cachedAdminPanelsRev = "";
+let cachedAdminPanelsAt = 0;
 
 function useAdminPanels(category: string): Set<string> {
   const [panels, setPanels] = React.useState<Set<string>>(
@@ -2444,109 +2547,152 @@ function SettingsPage() {
    * 不沿用上次停留的分类 —— 手机上「上次看的那一页」没有上下文，列表更符合预期）。
    */
   const [mobileDetail, setMobileDetail] = React.useState(false);
-  const [searchQuery, setSearchQuery] = React.useState('')
-  const [searchActiveIndex, setSearchActiveIndex] = React.useState(0)
-  const [pendingTarget, setPendingTarget] = React.useState<{ entry: SettingsSearchEntry; seq: number } | null>(null)
-  const searching = searchQuery.trim().length > 0
+  const [searchQuery, setSearchQuery] = React.useState("");
+  const [searchActiveIndex, setSearchActiveIndex] = React.useState(0);
+  const [pendingTarget, setPendingTarget] = React.useState<{
+    entry: SettingsSearchEntry;
+    seq: number;
+  } | null>(null);
+  const searching = searchQuery.trim().length > 0;
 
   const searchGroups = React.useMemo(
-    () => (searching ? searchSettings(searchQuery, { snap, adminPanels }, panesRef.current) : []),
+    () =>
+      searching
+        ? searchSettings(searchQuery, { snap, adminPanels }, panesRef.current)
+        : [],
     [searching, searchQuery, snap, adminPanels],
-  )
+  );
   const flatSearchItems = React.useMemo(
-    () => searchGroups.flatMap(group => group.items.map(item => item.entry)),
+    () =>
+      searchGroups.flatMap((group) => group.items.map((item) => item.entry)),
     [searchGroups],
-  )
+  );
 
   React.useEffect(() => {
-    setSearchActiveIndex(0)
-  }, [searchQuery])
+    setSearchActiveIndex(0);
+  }, [searchQuery]);
 
   React.useEffect(() => {
-    if (searching && panesRef.current) panesRef.current.scrollTop = 0
-  }, [searching, searchQuery])
+    if (searching && panesRef.current) panesRef.current.scrollTop = 0;
+  }, [searching, searchQuery]);
 
   // 切换分类后把内容栏滚回顶部（旧实现是命令式写 scrollTop）：否则上一类的滚动位置会
   // 带到新分类上，打开「更新」却停在半截。scrollReset 每次 showCategory 都递增，
   // 于是「切回同一分类」（页面重入时 load → restoreCategory）同样会滚回顶部。
   React.useEffect(() => {
-    if (pendingTarget) return
-    const panes = panesRef.current
-    if (panes) panes.scrollTop = 0
-  }, [snap.scrollReset, pendingTarget])
+    if (pendingTarget) return;
+    const panes = panesRef.current;
+    if (panes) panes.scrollTop = 0;
+  }, [snap.scrollReset, pendingTarget]);
 
   // 搜索选中后切到对应分类并滚动高亮目标卡片；异步加载的分类（如「服务器」）短时间重试几次
   React.useEffect(() => {
-    if (!pendingTarget || searching || snap.category !== pendingTarget.entry.category) return
-    let cancelled = false
-    let attempts = 0
-    let timer: number | null = null
+    if (
+      !pendingTarget ||
+      searching ||
+      snap.category !== pendingTarget.entry.category
+    )
+      return;
+    let cancelled = false;
+    let attempts = 0;
+    let timer: number | null = null;
     const tryLocate = () => {
-      if (cancelled) return
-      attempts += 1
-      const allowFallback = attempts >= 8
-      if (scrollAndHighlightSetting(panesRef.current, pendingTarget.entry, allowFallback) || allowFallback) {
-        setPendingTarget(null)
-        return
+      if (cancelled) return;
+      attempts += 1;
+      const allowFallback = attempts >= 8;
+      if (
+        scrollAndHighlightSetting(
+          panesRef.current,
+          pendingTarget.entry,
+          allowFallback,
+        ) ||
+        allowFallback
+      ) {
+        setPendingTarget(null);
+        return;
       }
-      timer = window.setTimeout(tryLocate, 80)
-    }
-    const raf = requestAnimationFrame(() => requestAnimationFrame(tryLocate))
+      timer = window.setTimeout(tryLocate, 80);
+    };
+    const raf = requestAnimationFrame(() => requestAnimationFrame(tryLocate));
     return () => {
-      cancelled = true
-      cancelAnimationFrame(raf)
-      if (timer !== null) window.clearTimeout(timer)
-    }
-  }, [pendingTarget, searching, snap.category])
+      cancelled = true;
+      cancelAnimationFrame(raf);
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [pendingTarget, searching, snap.category]);
 
   function handleSelectSearch(entry: SettingsSearchEntry): void {
-    setSearchQuery('')
+    setSearchQuery("");
     if (entry.pluginProvider !== undefined) {
-      setPendingTarget(null)
-      openPluginDetailsForProvider(entry.pluginProvider)
-      return
+      setPendingTarget(null);
+      openPluginDetailsForProvider(entry.pluginProvider);
+      return;
     }
-    if (entry.aboutTab) setAboutTab(entry.aboutTab)
-    setPendingTarget(prev => ({ entry, seq: (prev?.seq ?? 0) + 1 }))
-    selectCategory(entry.category)
-    setMobileDetail(true)
+    if (entry.aboutTab) setAboutTab(entry.aboutTab);
+    setPendingTarget((prev) => ({ entry, seq: (prev?.seq ?? 0) + 1 }));
+    selectCategory(entry.category);
+    setMobileDetail(true);
   }
 
-  const paneClass = (cat: string): string => (!searching && snap.category === cat ? 'settings-pane active' : 'settings-pane')
-  const activeCategory = CATEGORIES.find(item => item.id === snap.category) || CATEGORIES[0]
+  const paneClass = (cat: string): string =>
+    !searching && snap.category === cat
+      ? "settings-pane active"
+      : "settings-pane";
+  const activeCategory =
+    CATEGORIES.find((item) => item.id === snap.category) || CATEGORIES[0];
 
   return (
-    <div className={cn('settings-layout', mobileDetail && 'is-detail', searching && 'is-searching')}>
-      <div className='settings-rail'>
+    <div
+      className={cn(
+        "settings-layout",
+        mobileDetail && "is-detail",
+        searching && "is-searching",
+      )}
+    >
+      <div className="settings-rail">
         <SettingsSearchInput
           value={searchQuery}
-          onChange={next => {
-            setSearchQuery(next)
-            if (next.trim()) setMobileDetail(false)
+          onChange={(next) => {
+            setSearchQuery(next);
+            if (next.trim()) setMobileDetail(false);
           }}
-          onMove={delta => {
-            if (!flatSearchItems.length) return
-            setSearchActiveIndex(prev => (prev + delta + flatSearchItems.length) % flatSearchItems.length)
+          onMove={(delta) => {
+            if (!flatSearchItems.length) return;
+            setSearchActiveIndex(
+              (prev) =>
+                (prev + delta + flatSearchItems.length) %
+                flatSearchItems.length,
+            );
           }}
           onSubmit={() => {
-            const picked = flatSearchItems[searchActiveIndex] ?? flatSearchItems[0]
-            if (picked) handleSelectSearch(picked)
+            const picked =
+              flatSearchItems[searchActiveIndex] ?? flatSearchItems[0];
+            if (picked) handleSelectSearch(picked);
           }}
-          onClear={() => setSearchQuery('')}
+          onClear={() => setSearchQuery("")}
         />
-        <NavList render={<nav />} className='settings-nav' id='settings-nav'>
-          {CATEGORIES.map(item => (
+        <NavList render={<nav />} className="settings-nav" id="settings-nav">
+          {CATEGORIES.map((item) => (
             <NavItem
               key={item.id}
               active={!searching && snap.category === item.id}
-              className={!searching && snap.category === item.id ? 'settings-nav-item active' : 'settings-nav-item'}
+              className={
+                !searching && snap.category === item.id
+                  ? "settings-nav-item active"
+                  : "settings-nav-item"
+              }
               data-cat={item.id}
-              icon={<span className='ico' dangerouslySetInnerHTML={{ __html: iconHtml(item.icon, 17) }} />}
+              icon={
+                <span
+                  className="ico"
+                  dangerouslySetInnerHTML={{ __html: iconHtml(item.icon, 17) }}
+                />
+              }
               onClick={() => {
-                setSearchQuery('')
-                setPendingTarget(null)
-                selectCategory(item.id)
-                setMobileDetail(true)
+                setSearchQuery("");
+                setPendingTarget(null);
+                selectCategory(item.id);
+                setMobileDetail(true);
               }}
             >
               {item.label}
@@ -2576,13 +2722,16 @@ function SettingsPage() {
         <span className="settings-back-title">{activeCategory.label}</span>
       </div>
 
-      <div className='settings-panes' ref={panesRef}>
-        {hasServerSettings() && snap.category === 'server' && (
-          <div className={searching ? 'settings-pane' : 'settings-pane active'} data-cat='server'>
+      <div className="settings-panes" ref={panesRef}>
+        {hasServerSettings() && snap.category === "server" && (
+          <div
+            className={searching ? "settings-pane" : "settings-pane active"}
+            data-cat="server"
+          >
             <DesktopServers />
           </div>
         )}
-        <div className={paneClass('general')} data-cat='general'>
+        <div className={paneClass("general")} data-cat="general">
           <GeneralPane snap={snap} />
         </div>
         {/* AI 助手的配置已搬到助手页自己的「助手设置」抽屉
@@ -2601,6 +2750,7 @@ function SettingsPage() {
             t={t}
             active={snap.category === "gateway"}
           />
+          <UsageSchedulePanel active={snap.category === "gateway"} />
           <GatewayPane snap={snap} panels={adminPanels} />
         </div>
         <div className={paneClass("timeout")} data-cat="timeout">
@@ -2637,7 +2787,7 @@ function SettingsPage() {
           React 对没有 children 的宿主元素不会去动它的 DOM 子树，那个岛的渲染结果才留得住。
           显隐照旧：className 上的 active 由本文件按当前分类切。
         */}
-        <div className={paneClass('about')} data-cat='about' />
+        <div className={paneClass("about")} data-cat="about" />
         {searching ? (
           <SettingsSearchResults
             query={searchQuery}

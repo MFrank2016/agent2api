@@ -167,6 +167,7 @@ pub async fn chat_completions(
 
     // 原始请求的去重键已在模型改写前计算。
     let telemetry = Arc::new(RequestTelemetry::with_model_key(key_source.map(|Extension(source)| source)));
+    telemetry.note_downstream_request_id(&headers);
     telemetry.capture_prompt_request(&request_source, &client_model);
     let telemetry = Arc::new(RequestTelemetry::with_id());
     // 命中的网关 Key 身份（schema v17）：挂到 telemetry 旁路，记账点从快照里读。

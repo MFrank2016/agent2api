@@ -120,6 +120,8 @@ export type RouteDecision = {
   blockedByReason?: Record<string, number>;
   ordered?: RouteEntry[];
   blocked?: RouteEntry[];
+  localQueueWaitMs?: number;
+  localQueueReason?: string;
   parallel?: {
     enabled?: boolean;
     targetKey?: string;

@@ -298,6 +298,7 @@ async fn responses_endpoint_inner(
     // telemetry 在这里创建（不再由 forward_chat 代建）：进行中行要在
     // 转发开始前插入，见下方 record_started。
     let telemetry = Arc::new(RequestTelemetry::with_model_key(key_source.map(|Extension(source)| source)));
+    telemetry.note_downstream_request_id(&headers);
     let telemetry = Arc::new(RequestTelemetry::with_id());
     // 命中的网关 Key 身份（schema v17）：挂到 telemetry 旁路，记账点从快照里读
     if let Some(scope) = scope.as_ref() {
@@ -580,6 +581,7 @@ pub async fn messages_endpoint(
     // telemetry 在这里创建（与 responses_endpoint 同理：进行中行要在
     // 转发开始前插入）
     let telemetry = Arc::new(RequestTelemetry::with_model_key(key_source.map(|Extension(source)| source)));
+    telemetry.note_downstream_request_id(&headers);
     let telemetry = Arc::new(RequestTelemetry::with_id());
     // 命中的网关 Key 身份（schema v17）：挂到 telemetry 旁路，记账点从快照里读
     if let Some(scope) = scope.as_ref() {

@@ -120,18 +120,23 @@ mod tests {
         assert!(!is_suspended("kiro"), "kiro 已实现插件，必须可添加");
     }
 
+    /// Magpie 插件已补上这八家，停用名单必须同步放开，否则插件注册会被挡下。
     #[test]
-    fn other_suspended_ids_are_unchanged() {
+    fn magpie_ids_are_no_longer_suspended() {
         for id in [
             "cursor", "devin", "factory", "zed", "grok", "opendesign", "nous-portal",
         ] {
+            assert!(!is_suspended(id), "{id} 已由 Magpie 插件实现，必须可添加");
+        }
+        for id in ["qwenwork-enterprise", "copilot-subscription", "gemini-subscription"] {
             assert!(is_suspended(id), "{id} 仍应保持停用");
         }
     }
 
+    /// kiro 的凭证与目录由插件自定义，不再走网关的 FULL-auth 严格投影。
     #[test]
-    fn kiro_stays_a_scoped_runtime_after_unsuspend() {
-        assert!(is_runtime_identity("kiro"), "kiro 必须保留 FULL-auth 边界与 strict 错误投影");
+    fn kiro_is_a_plugin_provider_without_scoped_runtime() {
+        assert!(!is_runtime_identity("kiro"), "kiro 不再走 scoped runtime 投影");
         assert!(!is_suspended("kiro"), "kiro 已可添加");
     }
 }

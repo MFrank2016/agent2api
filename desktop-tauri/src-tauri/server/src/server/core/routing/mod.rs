@@ -92,7 +92,10 @@ pub struct CooldownKeys<'a> {
 
 impl<'a> CooldownKeys<'a> {
     pub fn new(requested: &'a str) -> Self {
-        Self { requested, resolved: Mutex::new(HashMap::new()) }
+        Self {
+            requested,
+            resolved: Mutex::new(HashMap::new()),
+        }
     }
 
     /// 本次请求的**客户端模型名**（未解析成真名的那一个）。
@@ -132,20 +135,19 @@ impl<'a> CooldownKeys<'a> {
         // `custom_providers::wire_model_for`）。跳过这一步会让 alias 请求的
         // 冷却写在请求名上：正是本模块头描述的那类「判定漏命中、已限额账号
         // 被反复选中」的事故形态，所以这里必须按家分派。
-        let wire =
-            if crate::server::core::custom_providers::is_custom_provider_id(provider_id) {
-                crate::server::core::providers::custom::forward::cooldown_model(
-                    provider_id,
-                    self.requested,
-                )
-            } else {
-                crate::server::core::providers::catalog::wire_target_for_provider(
-                    self.requested,
-                    provider_id,
-                    None,
-                )
-                .model
-            };
+        let wire = if crate::server::core::custom_providers::is_custom_provider_id(provider_id) {
+            crate::server::core::providers::custom::forward::cooldown_model(
+                provider_id,
+                self.requested,
+            )
+        } else {
+            crate::server::core::providers::catalog::wire_target_for_provider(
+                self.requested,
+                provider_id,
+                None,
+            )
+            .model
+        };
         if let Ok(mut cache) = self.resolved.lock() {
             cache.insert(provider_id.to_string(), wire.clone());
         }
@@ -197,9 +199,19 @@ pub fn rate_limit_reset_at(account: &Value, keys: &CooldownKeys<'_>, now: i64) -
 
 /// 冷却来自哪一级：账号级 / 提供商级 / 该账号的当前模型（与 \`rate_limit_reset_at\` 的三来源同序）。
 fn cooldown_scope(account: &Value, reset_at: i64) -> &'static str {
-    if account.pointer("/providerCooldown/resetAt").and_then(Value::as_i64).unwrap_or(0) == reset_at {
+    if account
+        .pointer("/providerCooldown/resetAt")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        == reset_at
+    {
         "提供商"
-    } else if account.pointer("/routingCooldowns/@account/resetAt").and_then(Value::as_i64).unwrap_or(0) == reset_at {
+    } else if account
+        .pointer("/routingCooldowns/@account/resetAt")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        == reset_at
+    {
         "账号"
     } else {
         "该账号的当前模型"
@@ -212,15 +224,29 @@ pub fn account_usability(account: &Value, keys: &CooldownKeys<'_>, now: i64) -> 
     // Node: `account?.enabled === false` —— 只有显式 false 才算禁用，
     // 缺失/字符串 "false"/0 都视为启用（与 account-store 的 enabled() 同口径）
     if matches!(account.get("enabled"), Some(Value::Bool(false))) {
-        return AccountUsability { usable: false, reason: Some("disabled") };
+        return AccountUsability {
+            usable: false,
+            reason: Some("disabled"),
+        };
     }
     if is_rate_limited(account, keys, now) {
-        return AccountUsability { usable: false, reason: Some("rate-limited") };
+        return AccountUsability {
+            usable: false,
+            reason: Some("rate-limited"),
+        };
     }
-    if super::plugin_host::wasm::catalog::route_allowed(account, &keys.for_account(account)) == Some(false) {
-        return AccountUsability { usable: false, reason: Some("account-model-unavailable") };
+    if super::plugin_host::wasm::catalog::route_allowed(account, &keys.for_account(account))
+        == Some(false)
+    {
+        return AccountUsability {
+            usable: false,
+            reason: Some("account-model-unavailable"),
+        };
     }
-    AccountUsability { usable: true, reason: None }
+    AccountUsability {
+        usable: true,
+        reason: None,
+    }
 }
 
 /// `account_usability` 的结果
@@ -256,6 +282,20 @@ pub fn max_rpm_of(account: &Value) -> u64 {
         .and_then(Value::as_u64)
         .unwrap_or(0)
         .min(MAX_RPM_LIMIT)
+}
+
+/// 单账号超出 RPM 后的最长排队等待时间（秒，默认 60；0 = 不等待）。
+pub fn rpm_wait_seconds_of(account: &Value) -> u64 {
+    account
+        .get("rpmWaitSeconds")
+        .and_then(Value::as_u64)
+        .unwrap_or(crate::server::core::account_store::store_crud::DEFAULT_RPM_WAIT_SECONDS)
+}
+
+/// 该账号最近 1 分钟滑动窗口内的请求数是否已达 RPM 上限（`maxRpm == 0` 恒 false）。
+pub fn at_rpm_limit(account: &Value, id: &str, rpm_used: &HashMap<String, usize>) -> bool {
+    let limit = max_rpm_of(account);
+    limit > 0 && rpm_used.get(id).copied().unwrap_or(0) >= limit as usize
 }
 
 /// 同一 provider **同时使用**的账号数上限（`maxAccounts`）：0 = **不限**。
@@ -458,7 +498,8 @@ pub fn pick_for_model(
     let candidates: Vec<Value> = accounts
         .iter()
         .filter(|account| {
-            if !providers.is_empty() && !providers.iter().any(|known| *known == provider_of(account))
+            if !providers.is_empty()
+                && !providers.iter().any(|known| *known == provider_of(account))
             {
                 return false;
             }
@@ -551,10 +592,13 @@ pub fn account_name(account: &Value, id: &str) -> String {
         .and_then(Value::as_str)
         .map(str::to_string)
         .or_else(|| {
-            account.get("name").filter(|value| js_truthy(value)).and_then(|value| match value {
-                Value::String(text) => Some(text.to_string()),
-                other => Some(other.to_string()),
-            })
+            account
+                .get("name")
+                .filter(|value| js_truthy(value))
+                .and_then(|value| match value {
+                    Value::String(text) => Some(text.to_string()),
+                    other => Some(other.to_string()),
+                })
         })
         .unwrap_or_else(|| id.to_string())
 }
@@ -579,7 +623,9 @@ pub fn accounts_of(snapshot: &Value) -> Vec<Value> {
 fn priority_key(account: &Value) -> (i64, i64) {
     (
         normalize_priority(
-            account.get("routingPriority").or_else(|| account.get("priority")),
+            account
+                .get("routingPriority")
+                .or_else(|| account.get("priority")),
             crate::server::core::account_store::priority::DEFAULT_PRIORITY,
         ),
         js_number(account.get("addedAt").unwrap_or(&Value::Null)).unwrap_or(0.0) as i64,
@@ -611,7 +657,10 @@ fn js_number(value: &Value) -> Option<f64> {
                 // JS: Number('') === 0（与 Number('abc') 的 NaN 不同）
                 Some(0.0)
             } else {
-                trimmed.parse::<f64>().ok().filter(|value| value.is_finite())
+                trimmed
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite())
             }
         }
         // Boolean / null / 对象 / 数组：Number(true)=1、Number(null)=0、
@@ -710,6 +759,8 @@ pub struct PlanMeta<'a> {
     pub sticky_account: Option<&'a str>,
     /// 粘性命中是否高于消耗顺序（上游 `routingPriority` 档位）
     pub sticky_beats_order: bool,
+    /// 各账号最近 60 秒滑窗内已发出的请求数（`None` = 不做本地 RPM 过滤）
+    pub rpm_used: Option<&'a HashMap<String, usize>>,
 }
 
 /// 时间戳 → 「HH:MM」短文案（原因句里用，按**操作者本机时区** —— 与请求
@@ -767,9 +818,12 @@ pub fn plan_route(
     meta: &PlanMeta<'_>,
 ) -> RoutePlan {
     let mut ordered: Vec<Value> = Vec::new();
+    let mut queued: Vec<(Value, &'static str)> = Vec::new();
     let mut blocked: Vec<PlanEntry> = Vec::new();
     for account in accounts {
-        let Some(id) = account_id(account) else { continue };
+        let Some(id) = account_id(account) else {
+            continue;
+        };
         let id = id.to_string();
         let name = account_name(account, &id);
         let provider = provider_of(account).to_string();
@@ -790,8 +844,13 @@ pub fn plan_route(
             blocked.push(entry("disabled", "已禁用，不参与转发".to_string()));
             continue;
         }
-        if super::plugin_host::wasm::catalog::route_allowed(account, &keys.for_account(account)) == Some(false) {
-            blocked.push(entry("model-permission", "当前账号没有该模型的使用权限".to_string()));
+        if super::plugin_host::wasm::catalog::route_allowed(account, &keys.for_account(account))
+            == Some(false)
+        {
+            blocked.push(entry(
+                "model-permission",
+                "当前账号没有该模型的使用权限".to_string(),
+            ));
             continue;
         }
         if meta.limiter_blocked.contains(&id) {
@@ -805,7 +864,10 @@ pub fn plan_route(
         // 与 `limiter` 分工：那边是余额 / Token 周期用量，这边是**每分钟**的
         // 请求速率；计数由调用方的 `RpmWindow` 维护，选路只消费结果。
         if meta.open.contains(&id) {
-            blocked.push(entry("breaker", "连续失败保护中，到保护结束后才允许重新尝试".to_string()));
+            blocked.push(entry(
+                "breaker",
+                "连续失败保护中，到保护结束后才允许重新尝试".to_string(),
+            ));
             continue;
         }
         if meta.rpm_blocked.contains(&id) {
@@ -850,18 +912,24 @@ pub fn plan_route(
             ));
             continue;
         }
+        // 并发已满或速率已满 ≠ 不可用：先确认账号本身可用（有凭证/权限/未熔断/未冷却），
+        // 再把当前满员的账号收入队尾排队等槽位或配额，不再直接当作不可用丢弃。
         if at_concurrency_limit(account, &id, counts) {
-            blocked.push(entry(
-                "concurrency",
-                format!(
-                    "并发已满（{}/上限），等一个在途回落再参与",
-                    counts.get(&id).copied().unwrap_or(0)
-                ),
-            ));
+            queued.push((account.clone(), "concurrency"));
+            continue;
+        }
+        if meta
+            .rpm_used
+            .is_some_and(|used| at_rpm_limit(account, &id, used))
+        {
+            queued.push((account.clone(), "rate-limit"));
             continue;
         }
         if matches!(account.get("hasCredentials"), Some(Value::Bool(false))) {
-            blocked.push(entry("no-credentials", "没有可用凭证，登录后才能接请求".to_string()));
+            blocked.push(entry(
+                "no-credentials",
+                "没有可用凭证，登录后才能接请求".to_string(),
+            ));
             continue;
         }
         ordered.push(account.clone());
@@ -1020,6 +1088,38 @@ pub fn plan_route(
         ordered_entries.sort_by_key(|entry| entry.state == "reserve");
     }
 
+    // 并发 / 速率已满的账号收在队尾：前面的候选都发不出去时它接着上。
+    queued.sort_by(|left, right| compare_by_priority(&left.0, &right.0));
+    queued.sort_by_key(|(account, _)| rank_of(account, meta.sunk));
+    queued.sort_by_key(|(account, _)| rank_of(account, meta.resting));
+    for (account, state) in queued {
+        let id = account_id(&account).unwrap_or("").to_string();
+        let reason = if state == "rate-limit" {
+            let used = meta
+                .rpm_used
+                .and_then(|map| map.get(&id).copied())
+                .unwrap_or(0);
+            let limit = max_rpm_of(&account);
+            format!(
+                "请求速率已满（近 1 分钟 {used}/{limit} 次），排队等待配额释放 —— 前面的候选都发不出去时它接着上"
+            )
+        } else {
+            let busy = counts.get(&id).copied().unwrap_or(0);
+            format!(
+                "并发已满（{busy} 个在途已达上限），排队等一个槽位空出来 —— 前面的候选都发不出去时它接着上"
+            )
+        };
+        ordered_entries.push(PlanEntry {
+            name: account_name(&account, &id),
+            provider: provider_of(&account).to_string(),
+            account,
+            id,
+            state,
+            reason,
+            reset_at: 0,
+        });
+    }
+
     RoutePlan {
         ordered: ordered_entries,
         blocked,
@@ -1055,12 +1155,18 @@ mod plan_tests {
         })
     }
 
-    fn settings(default: RoutingStrategy, providers: &[(&str, RoutingStrategy)]) -> RoutingStrategySettings {
+    fn settings(
+        default: RoutingStrategy,
+        providers: &[(&str, RoutingStrategy)],
+    ) -> RoutingStrategySettings {
         let mut table = BTreeMap::new();
         for (id, strategy) in providers {
             table.insert((*id).to_string(), *strategy);
         }
-        RoutingStrategySettings { default, providers: table }
+        RoutingStrategySettings {
+            default,
+            providers: table,
+        }
     }
 
     fn ids(plan: &RoutePlan) -> Vec<String> {
@@ -1123,6 +1229,7 @@ mod plan_tests {
             sticky_beats_order: true,
             rpm_blocked: &rpm_blocked,
             max_accounts: &max_accounts,
+            rpm_used: None,
         };
         plan_route(accounts, &keys, &counts, &[], 1_000, &meta)
     }
@@ -1138,7 +1245,9 @@ mod plan_tests {
         let state = RoutingState::new();
         let empty_i = HashMap::new();
         let empty_s = HashSet::new();
-        let result = plan(&accounts, &settings, &state, true, &empty_i, &empty_i, &empty_s, None);
+        let result = plan(
+            &accounts, &settings, &state, true, &empty_i, &empty_i, &empty_s, None,
+        );
         // 与「全 priority 的扁平优先级序」逐字一致：100 < 150 < 200
         assert_eq!(ids(&result), vec!["a", "c", "b"]);
     }
@@ -1155,8 +1264,12 @@ mod plan_tests {
         let state = RoutingState::new();
         let empty_i = HashMap::new();
         let empty_s = HashSet::new();
-        let first = plan(&accounts, &settings, &state, true, &empty_i, &empty_i, &empty_s, None);
-        let second = plan(&accounts, &settings, &state, true, &empty_i, &empty_i, &empty_s, None);
+        let first = plan(
+            &accounts, &settings, &state, true, &empty_i, &empty_i, &empty_s, None,
+        );
+        let second = plan(
+            &accounts, &settings, &state, true, &empty_i, &empty_i, &empty_s, None,
+        );
         // 队首组 p 内轮询：p1 → p2；q1 始终垫底（跨家优先级序）
         assert_eq!(ids(&first), vec!["p1", "p2", "q1"]);
         assert_eq!(ids(&second), vec!["p2", "p1", "q1"]);
@@ -1170,35 +1283,51 @@ mod plan_tests {
         let empty_i = HashMap::new();
         let empty_s = HashSet::new();
         // 预演（advance=false）不推进游标：两次都给优先级序
-        let a = plan(&accounts, &settings, &state, false, &empty_i, &empty_i, &empty_s, None);
-        let b = plan(&accounts, &settings, &state, false, &empty_i, &empty_i, &empty_s, None);
+        let a = plan(
+            &accounts, &settings, &state, false, &empty_i, &empty_i, &empty_s, None,
+        );
+        let b = plan(
+            &accounts, &settings, &state, false, &empty_i, &empty_i, &empty_s, None,
+        );
         assert_eq!(ids(&a), vec!["p1", "p2"]);
         assert_eq!(ids(&b), vec!["p1", "p2"]);
     }
 
     #[test]
     fn sink_demotes_sunk_account() {
-        let accounts = vec![account("a", "p", 100), account("b", "p", 101), account("c", "p", 102)];
+        let accounts = vec![
+            account("a", "p", 100),
+            account("b", "p", 101),
+            account("c", "p", 102),
+        ];
         let settings = RoutingStrategySettings::default();
         let state = RoutingState::new();
         let empty_i = HashMap::new();
         let empty_s = HashSet::new();
         let mut sunk = HashMap::new();
         sunk.insert("a".to_string(), 1_i64);
-        let result = plan(&accounts, &settings, &state, true, &sunk, &empty_i, &empty_s, None);
+        let result = plan(
+            &accounts, &settings, &state, true, &sunk, &empty_i, &empty_s, None,
+        );
         assert_eq!(ids(&result), vec!["b", "c", "a"]);
     }
 
     #[test]
     fn resting_demotes_resting_account() {
-        let accounts = vec![account("a", "p", 100), account("b", "p", 101), account("c", "p", 102)];
+        let accounts = vec![
+            account("a", "p", 100),
+            account("b", "p", 101),
+            account("c", "p", 102),
+        ];
         let settings = RoutingStrategySettings::default();
         let state = RoutingState::new();
         let empty_i = HashMap::new();
         let empty_s = HashSet::new();
         let mut resting = HashMap::new();
         resting.insert("b".to_string(), 10_000_i64);
-        let result = plan(&accounts, &settings, &state, true, &empty_i, &resting, &empty_s, None);
+        let result = plan(
+            &accounts, &settings, &state, true, &empty_i, &resting, &empty_s, None,
+        );
         assert_eq!(ids(&result), vec!["a", "c", "b"]);
     }
 
@@ -1299,6 +1428,7 @@ mod plan_tests {
             sticky_beats_order: true,
             rpm_blocked: &rpm_blocked,
             max_accounts: &max_accounts,
+            rpm_used: None,
         };
         let result = plan_route(&accounts, &keys, &counts, &[], 1_000, &meta);
         // a 被真名键挡住；若按请求名查（旧实现）它会留在队首
@@ -1375,6 +1505,7 @@ mod plan_tests {
                 sticky_beats_order: true,
                 rpm_blocked: &rpm_blocked,
                 max_accounts: &max_accounts,
+            rpm_used: None,
             };
             let result = plan_route(&accounts, &keys, &counts, &[], 1_000, &meta);
             assert_eq!(
@@ -1398,14 +1529,20 @@ mod plan_tests {
 
     #[test]
     fn breaker_demotes_open_account() {
-        let accounts = vec![account("a", "p", 100), account("b", "p", 101), account("c", "p", 102)];
+        let accounts = vec![
+            account("a", "p", 100),
+            account("b", "p", 101),
+            account("c", "p", 102),
+        ];
         let settings = RoutingStrategySettings::default();
         let state = RoutingState::new();
         let empty_i = HashMap::new();
         let mut open = HashSet::new();
         open.insert("a".to_string());
-        let result = plan(&accounts, &settings, &state, true, &empty_i, &empty_i, &open, None);
-        assert_eq!(ids(&result), vec!["b", "c", "a"]);
+        let result = plan(
+            &accounts, &settings, &state, true, &empty_i, &empty_i, &open, None,
+        );
+        assert_eq!(ids(&result), vec!["b", "c"]);
     }
 
     #[test]
@@ -1415,7 +1552,16 @@ mod plan_tests {
         let state = RoutingState::new();
         let empty_i = HashMap::new();
         let empty_s = HashSet::new();
-        let result = plan(&accounts, &settings, &state, false, &empty_i, &empty_i, &empty_s, Some("b"));
+        let result = plan(
+            &accounts,
+            &settings,
+            &state,
+            false,
+            &empty_i,
+            &empty_i,
+            &empty_s,
+            Some("b"),
+        );
         assert_eq!(ids(&result), vec!["b", "a"]);
         assert!(result.sticky_hit);
     }
@@ -1424,12 +1570,19 @@ mod plan_tests {
     fn per_provider_strategy_overrides_global_default() {
         // 全局 priority，但 p 家单独配 round-robin：p 组内轮询
         let accounts = vec![account("p1", "p", 100), account("p2", "p", 101)];
-        let settings = settings(RoutingStrategy::Priority, &[("p", RoutingStrategy::RoundRobin)]);
+        let settings = settings(
+            RoutingStrategy::Priority,
+            &[("p", RoutingStrategy::RoundRobin)],
+        );
         let state = RoutingState::new();
         let empty_i = HashMap::new();
         let empty_s = HashSet::new();
-        let first = plan(&accounts, &settings, &state, true, &empty_i, &empty_i, &empty_s, None);
-        let second = plan(&accounts, &settings, &state, true, &empty_i, &empty_i, &empty_s, None);
+        let first = plan(
+            &accounts, &settings, &state, true, &empty_i, &empty_i, &empty_s, None,
+        );
+        let second = plan(
+            &accounts, &settings, &state, true, &empty_i, &empty_i, &empty_s, None,
+        );
         assert_eq!(ids(&first), vec!["p1", "p2"]);
         assert_eq!(ids(&second), vec!["p2", "p1"]);
     }
@@ -1465,6 +1618,7 @@ mod plan_tests {
             sticky_beats_order: true,
             rpm_blocked,
             max_accounts,
+            rpm_used: None,
         };
         plan_route(accounts, &keys, &counts, &[], 1_000, &meta)
     }
@@ -1570,8 +1724,8 @@ mod limit_tests {
     /// 无限排队或把 RPM 窗口撑爆。
     #[test]
     fn new_limits_are_capped_and_ignore_non_numbers() {
-        let oversized = json!({"maxRpm": 99_999, "maxAccounts": 5_000, "queueLimit": 9_999});
-        assert_eq!(max_rpm_of(&oversized), 10_000);
+        let oversized = json!({"maxRpm": 100_001, "maxAccounts": 5_000, "queueLimit": 9_999});
+        assert_eq!(max_rpm_of(&oversized), 100_000);
         assert_eq!(max_accounts_of(&oversized), 999);
         assert_eq!(queue_limit_of(&oversized), 1_000);
 

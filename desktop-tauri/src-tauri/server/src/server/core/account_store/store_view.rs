@@ -20,18 +20,19 @@ use std::collections::HashMap;
 
 use serde_json::{json, Map, Value};
 
+use super::usage_settings::usage_query_public;
 use crate::server::core::account_store::state::{AccountState, StoredAccount};
 use crate::server::core::account_store::store::{forwards_requests, AccountStore};
 use crate::server::core::account_store::store_crud::{
     MAX_ACCOUNTS_LIMIT, MAX_QUEUE_LIMIT, MAX_RPM_LIMIT,
 };
 use crate::server::core::account_store::store_util::{
-    js_truthy, limit_public, max_concurrent_public_for, value_or, value_or_nullish,
+    js_truthy, limit_public, max_concurrent_public_for, rpm_wait_seconds_public, value_or,
+    value_or_nullish,
 };
 use crate::server::core::custom_providers;
 use crate::server::core::endpoints::{resolve_edition, EditionInfo};
 use crate::server::core::proxies::describe_account_proxy;
-use super::usage_settings::usage_query_public;
 
 /// 这条账号所属的家，此刻是否出现在管理界面上。
 ///
@@ -83,10 +84,7 @@ impl AccountStore {
         public.insert("id".to_string(), Value::String(record.id().to_string()));
         // 所属提供商（Agent2API 改造新增字段）：缺失时按 workbuddy 兜底，
         // 保证界面拿到的每条账号都能直接分组，不必自己判断「没有 provider = 老数据」
-        public.insert(
-            "provider".to_string(),
-            Value::String(record.provider()),
-        );
+        public.insert("provider".to_string(), Value::String(record.provider()));
         // name 无兜底：原样透出（含非字符串的脏值），缺失时不出现该键
         if let Some(value) = fields.get("name") {
             public.insert("name".to_string(), value.clone());
@@ -121,12 +119,7 @@ impl AccountStore {
         );
         public.insert(
             "hasRefreshToken".to_string(),
-            Value::Bool(
-                fields
-                    .get("refreshToken")
-                    .map(js_truthy)
-                    .unwrap_or(false),
-            ),
+            Value::Bool(fields.get("refreshToken").map(js_truthy).unwrap_or(false)),
         );
         // 「需要重新登录」标记（issue #215）：上游注销了会话、refresh token 一并
         // 作废时由刷新链路落。界面据此把「刷新失败」显示成「需要重新登录」——
@@ -134,16 +127,14 @@ impl AccountStore {
         // 键恒在（false 表示正常），前端不必判「键缺失」。
         public.insert(
             "needsRelogin".to_string(),
-            Value::Bool(
-                fields
-                    .get("needsRelogin")
-                    .map(js_truthy)
-                    .unwrap_or(false),
-            ),
+            Value::Bool(fields.get("needsRelogin").map(js_truthy).unwrap_or(false)),
         );
         public.insert(
             "needsReloginReason".to_string(),
-            value_or(fields.get("needsReloginReason"), Value::String(String::new())),
+            value_or(
+                fields.get("needsReloginReason"),
+                Value::String(String::new()),
+            ),
         );
         public.insert(
             "prefixPath".to_string(),
@@ -169,7 +160,10 @@ impl AccountStore {
         // Node 是 `record.rateLimits || {}`：任何真值都原样透出
         // （手工写成数组/字符串时也照透，前端按对象读会得到 undefined，
         // 与 Node 的行为保持一致比「顺手修正」重要）
-        public.insert("routingCooldowns".to_string(), value_or(fields.get("routingCooldowns"), json!({})));
+        public.insert(
+            "routingCooldowns".to_string(),
+            value_or(fields.get("routingCooldowns"), json!({})),
+        );
         public.insert(
             "rateLimits".to_string(),
             value_or(fields.get("rateLimits"), Value::Object(Map::new())),
@@ -223,7 +217,9 @@ impl AccountStore {
     /// AES 解密是数百毫秒到数秒，重复做会把 tokio 工作线程吃满、拖慢 /health。
     /// 账号写入会推进 revision，所以缓存不会让刚改完的账号读不到。
     fn list_snapshot(&self, visibility: Visibility) -> Value {
-        if let Some(value) = self.cached_list_snapshot(visibility) { return value; }
+        if let Some(value) = self.cached_list_snapshot(visibility) {
+            return value;
+        }
         let value = self.snapshot(&self.read_state(), visibility);
         self.store_list_snapshot(visibility, &value);
         value
@@ -330,7 +326,9 @@ impl AccountStore {
             std::collections::BTreeMap::new();
         let booting = crate::server::core::plugin_host::startup::booting();
         for record in &state.accounts {
-            if visibility == Visibility::All || account_list_visible(record.provider().as_str(), booting) {
+            if visibility == Visibility::All
+                || account_list_visible(record.provider().as_str(), booting)
+            {
                 visible.push(record.clone());
             } else {
                 *hidden.entry(record.provider()).or_insert(0) += 1;
@@ -341,7 +339,8 @@ impl AccountStore {
         // 一次分组求队首：逐家调用 `pick_current_for_provider` 会把全部账号 clone+排序一遍
         // （23 家 × 330 账号的深拷贝，实测能吃掉数秒 CPU），这里只在遍历中记录每家的最优项。
         let mut current_ids = Map::new();
-        let mut heads: std::collections::HashMap<String, &StoredAccount> = std::collections::HashMap::new();
+        let mut heads: std::collections::HashMap<String, &StoredAccount> =
+            std::collections::HashMap::new();
         for record in &visible {
             let provider = record.provider();
             if !record.enabled() || !record.has_credentials() {
@@ -349,7 +348,9 @@ impl AccountStore {
             }
             match heads.get(provider.as_str()) {
                 Some(previous) if previous.order_key() <= record.order_key() => {}
-                _ => { heads.insert(provider, record); }
+                _ => {
+                    heads.insert(provider, record);
+                }
             }
         }
         for (provider, head) in heads {
@@ -533,20 +534,34 @@ impl AccountStore {
         };
         match shaped {
             Value::Object(mut fields) => {
-                for key in ["rateLimits", "routingCooldowns", "upstreamCooldownUntil", "upstreamBlockedReason"] {
-                    if let Some(value) = record.get(key) { fields.insert(key.to_string(), value.clone()); }
-                    else { fields.remove(key); }
+                for key in [
+                    "rateLimits",
+                    "routingCooldowns",
+                    "upstreamCooldownUntil",
+                    "upstreamBlockedReason",
+                ] {
+                    if let Some(value) = record.get(key) {
+                        fields.insert(key.to_string(), value.clone());
+                    } else {
+                        fields.remove(key);
+                    }
                 }
                 if !record.has_plugin_secret() {
                     super::plugin_public::credential_fields(record, &mut fields);
                 }
-                if let Some(catalog) = record.get("pluginState").and_then(|state| state.get("host.catalog.v1")) {
-                    fields.insert("pluginModelPermissions".into(), json!({
-                        "known": catalog["value"]["meta"]["remote"] == true,
-                        "refreshedAt": catalog["value"]["meta"]["refreshed_at"],
-                        "models": catalog["value"]["models"].as_array().into_iter().flatten()
-                            .filter_map(|model| model["id"].as_str()).collect::<Vec<_>>(),
-                    }));
+                if let Some(catalog) = record
+                    .get("pluginState")
+                    .and_then(|state| state.get("host.catalog.v1"))
+                {
+                    fields.insert(
+                        "pluginModelPermissions".into(),
+                        json!({
+                            "known": catalog["value"]["meta"]["remote"] == true,
+                            "refreshedAt": catalog["value"]["meta"]["refreshed_at"],
+                            "models": catalog["value"]["models"].as_array().into_iter().flatten()
+                                .filter_map(|model| model["id"].as_str()).collect::<Vec<_>>(),
+                        }),
+                    );
                 }
                 fields.insert(
                     "hasCredentials".to_string(),
@@ -604,9 +619,13 @@ impl AccountStore {
                 // 恒为数字（无记录时 0）而不是缺键：界面按 `Number(...) || 0` 读，
                 // 两种形态都能吃，但恒定的形状让「字段缺失」与「值为 0」不再需要分开判。
                 if super::is_zcode_family(&record.provider()) {
-                    let plan = crate::server::core::providers::zcode::normalize_plan(&record.zcode_plan())
-                        .unwrap_or(crate::server::core::providers::zcode::PLAN_CODING);
-                    fields.insert(crate::server::core::providers::zcode::PLAN_FIELD.to_string(), Value::String(plan.to_string()));
+                    let plan =
+                        crate::server::core::providers::zcode::normalize_plan(&record.zcode_plan())
+                            .unwrap_or(crate::server::core::providers::zcode::PLAN_CODING);
+                    fields.insert(
+                        crate::server::core::providers::zcode::PLAN_FIELD.to_string(),
+                        Value::String(plan.to_string()),
+                    );
                 }
                 for key in ["claimAt", "claimPlanId", "claimPlans"] {
                     if let Some(value) = record.get(key) {
@@ -614,9 +633,16 @@ impl AccountStore {
                     }
                 }
                 fields.insert("checkinAt".to_string(), Value::from(record.checkin_at()));
-                fields.insert("checkedInToday".to_string(), Value::Bool(super::checkin_state::completed(record)));
-                fields.insert("dailyCheckin".to_string(), super::checkin_state::doubao_status(record)
-                    .or_else(|| super::checkin_state::record_status(record).cloned()).unwrap_or(Value::Null));
+                fields.insert(
+                    "checkedInToday".to_string(),
+                    Value::Bool(super::checkin_state::completed(record)),
+                );
+                fields.insert(
+                    "dailyCheckin".to_string(),
+                    super::checkin_state::doubao_status(record)
+                        .or_else(|| super::checkin_state::record_status(record).cloned())
+                        .unwrap_or(Value::Null),
+                );
                 // 成长中心连登天数（WorkBuddy 国内版；签到后回读落库，见
                 // `AccountStore::mark_streak_days`）。恒为数字键（0 = 还没读到过），
                 // 与 checkinAt 同一理由：界面按数字读，不必判「字段缺失」。
@@ -662,8 +688,17 @@ impl AccountStore {
                     Value::from(limit_public(record.get("queueLimit"), MAX_QUEUE_LIMIT)),
                 );
                 fields.insert(
+                    "rpmWaitSeconds".to_string(),
+                    Value::from(rpm_wait_seconds_public(record.get("rpmWaitSeconds"))),
+                );
+                fields.insert(
                     "allowRouteSkip".to_string(),
-                    Value::Bool(record.get("allowRouteSkip").and_then(Value::as_bool).unwrap_or(true)),
+                    Value::Bool(
+                        record
+                            .get("allowRouteSkip")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true),
+                    ),
                 );
                 // 用户显式设置过备注名（update_account 真正改到 name 时打的标，
                 // 见 apply_patch）。恒为布尔而不是缺键：界面据此决定「备注名赢过
@@ -684,7 +719,12 @@ impl AccountStore {
                 // 弹窗、徽章读的是**同一份事实**，不能各家形状一个口径。
                 // 恒为对象（未配置 = 各家缺省档的规范化形状，与写入侧
                 // `apply_patch` 的归一化一致），读侧不必判「键缺失」。
-                fields.insert("usageConfigKey".to_string(), Value::String(crate::server::core::usage_query::config::reading_key(record)));
+                fields.insert(
+                    "usageConfigKey".to_string(),
+                    Value::String(crate::server::core::usage_query::config::reading_key(
+                        record,
+                    )),
+                );
                 fields.insert(
                     "usageQuery".to_string(),
                     usage_query_public(record.fields().get("usageQuery")),
@@ -692,14 +732,22 @@ impl AccountStore {
                 // 公开当前有效的账号覆盖值；被固定身份策略禁止的旧值不交给执行体。
                 fields.insert(
                     "userAgent".to_string(),
-                    Value::String(crate::server::core::user_agent::override_value(
-                        &record.provider(),
-                        record.get("userAgent").and_then(Value::as_str).unwrap_or(""),
-                    ).to_string()),
+                    Value::String(
+                        crate::server::core::user_agent::override_value(
+                            &record.provider(),
+                            record
+                                .get("userAgent")
+                                .and_then(Value::as_str)
+                                .unwrap_or(""),
+                        )
+                        .to_string(),
+                    ),
                 );
                 fields.insert(
                     "userAgentOverridable".to_string(),
-                    Value::Bool(crate::server::core::user_agent::provider_overridable(&record.provider())),
+                    Value::Bool(crate::server::core::user_agent::provider_overridable(
+                        &record.provider(),
+                    )),
                 );
                 fields.insert(
                     "lowBalance".to_string(),
@@ -715,7 +763,9 @@ impl AccountStore {
                 );
                 fields.insert(
                     "limiterGroups".to_string(),
-                    crate::server::core::limiter::types::json_of(&crate::server::core::limiter::effective_groups_in(record.fields())),
+                    crate::server::core::limiter::types::json_of(
+                        &crate::server::core::limiter::effective_groups_in(record.fields()),
+                    ),
                 );
                 // 跨家统一注入的**账号展示名**：与前端 `displayNameOf` 同口径的
                 // 唯一后端实现（规则见本文件底部的 `display_name_of`）。
@@ -870,7 +920,10 @@ impl AccountStore {
         public.insert("enabled".to_string(), Value::Bool(record.enabled()));
         public.insert("addedAt".to_string(), Value::from(record.added_at()));
         public.insert("updatedAt".to_string(), Value::from(record.updated_at()));
-        public.insert("proxy".to_string(), describe_account_proxy(Some(&record.proxy())));
+        public.insert(
+            "proxy".to_string(),
+            describe_account_proxy(Some(&record.proxy())),
+        );
         // 「可用」= 凭证完整（与各家同一语义，见 `accounts-shared` 的 available 说明）。
         // 自定义账号这一项以前恒 true，于是「没填 Key 也没勾无需鉴权」的账号照样出现在
         // 「模型来源」下拉里（界面按 `available !== false` 过滤，见 models-fetch-modal）
@@ -918,12 +971,17 @@ fn balance_query_public(fields: &Map<String, Value>, scheme: &str) -> Value {
 /// 阈值 1；显式配置一律原样尊重 —— 那是用户选过的，缺省不能覆盖它。skip / disable
 /// 档下阈值缺失或非法时回落缺省 1。
 fn low_balance_public(provider: &str, value: Option<&Value>) -> Value {
-    use crate::server::core::usage_records::{default_low_balance, default_low_balance_mode, DEFAULT_LOW_BALANCE_THRESHOLD};
+    use crate::server::core::usage_records::{
+        default_low_balance, default_low_balance_mode, DEFAULT_LOW_BALANCE_THRESHOLD,
+    };
     let default_mode = default_low_balance_mode(provider);
     let Some(fields) = value.and_then(Value::as_object) else {
         return default_low_balance(provider);
     };
-    let mode = fields.get("mode").and_then(Value::as_str).unwrap_or(default_mode);
+    let mode = fields
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or(default_mode);
     let threshold = fields
         .get("threshold")
         .and_then(Value::as_f64)
@@ -1077,9 +1135,9 @@ mod tests {
         // 脏数据（手改记录）按读侧上限报，选路采用的也是这个数
         let dirty = store.public_account(&record(json!({
             "id": "a3", "provider": "workbuddy",
-            "maxRpm": 99_999, "maxAccounts": 5_000, "queueLimit": 9_999,
+            "maxRpm": 100_001, "maxAccounts": 5_000, "queueLimit": 9_999,
         })));
-        assert_eq!(dirty.get("maxRpm"), Some(&json!(10_000)));
+        assert_eq!(dirty.get("maxRpm"), Some(&json!(100_000)));
         assert_eq!(dirty.get("maxAccounts"), Some(&json!(999)));
         assert_eq!(dirty.get("queueLimit"), Some(&json!(1_000)));
     }

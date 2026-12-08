@@ -49,6 +49,7 @@ mod account_admission;
 pub mod aggregate;
 pub mod cancellation;
 pub mod connections;
+pub mod rate_limiter;
 pub mod continuation;
 mod image_tasks;
 mod images;
@@ -106,6 +107,7 @@ use crate::server::errors::GatewayError;
 use crate::server::logging;
 
 use self::connections::{ConnectionGuard, Connections};
+use self::rate_limiter::AccountRateLimiter;
 use self::sse::{FramePolicy, ReasoningCoalescer};
 
 #[cfg(test)]
@@ -203,6 +205,8 @@ pub struct UpstreamService {
     /// 账号选路策略的运行时状态（轮询游标 / LRU 时刻 / SWRR 权重，
     /// 进程内、重启即清零，见 `routing::strategy` 的模块头）
     routing: crate::server::core::routing::RoutingState,
+    /// 账号级每分钟请求速率限制器（纯内存 60 秒滑动窗口，见 `rate_limiter.rs`）
+    rate_limiter: AccountRateLimiter,
     /// 账号路由的运行期状态（粘性 / 退避 / 垫底 / 熔断，见 `route_state.rs`）。
     /// 转发选路读它的快照、请求收尾写它。字段刻意保持**私有**：子孙模块
     /// （rotate / provider_loop）本就看得到，模块外一律走 `route_queue_facts`
@@ -366,6 +370,7 @@ impl UpstreamService {
             in_flight: Arc::new(Mutex::new(HashMap::new())),
             connections: Connections::new(),
             routing: crate::server::core::routing::RoutingState::new(),
+            rate_limiter: AccountRateLimiter::new(),
             route: std::sync::Arc::new(route_state::RouteState::new()),
             rpm: Arc::new(rpm::RpmWindow::new()),
         }
@@ -381,6 +386,12 @@ impl UpstreamService {
         now: i64,
     ) -> std::collections::HashSet<String> {
         rotate::rpm_blocked_accounts(accounts, &self.rpm, now)
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_rate_limiter(mut self, rate_limiter: AccountRateLimiter) -> Self {
+        self.rate_limiter = rate_limiter;
+        self
     }
 
     /// 路由运行期状态的**只读快照**（`api::routing` 的队列端点用）。
@@ -467,6 +478,11 @@ impl UpstreamService {
     /// 拿它做同步挑选（不跨 `.await` 持锁）。
     pub fn routing(&self) -> crate::server::core::routing::RoutingState {
         self.routing.clone()
+    }
+
+    /// 账号级内存滑动窗口请求速率限制器句柄（供选路、队列展示与准入排队共用）。
+    pub fn rate_limiter(&self) -> AccountRateLimiter {
+        self.rate_limiter.clone()
     }
 
     /// 转发一次对话请求。

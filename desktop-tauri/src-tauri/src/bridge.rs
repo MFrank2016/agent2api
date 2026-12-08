@@ -112,6 +112,24 @@ const BRIDGE_JS: &str = r#"
     } catch { /* 忽略 */ }
   };
 
+  let redirectingRemoteLogin = false;
+  const redirectRemoteLogin = (command, message) => {
+    if (!target || redirectingRemoteLogin) return;
+    if (
+      command !== 'api_request' &&
+      command !== 'api_request_text' &&
+      command !== 'direct_credentials' &&
+      command !== 'remote_stream_open' &&
+      command !== 'start_login' &&
+      command !== 'open_managed_login' &&
+      command !== 'start_autoclaw_oauth_login'
+    ) return;
+    if (message !== '需要登录远端服务器' && message !== '远端登录已过期，请重新登录') return;
+    if (typeof window === 'undefined' || window.location.pathname.endsWith('/login.html')) return;
+    redirectingRemoteLogin = true;
+    window.location.replace(`login.html${window.location.search}`);
+  };
+
   /**
    * 调用命令并把失败值归一成 Error —— **所有命令都走这里**（定义成 invoke
    * 而不是让各调用点自己包，避免将来新增方法时漏掉）。
@@ -129,6 +147,7 @@ const BRIDGE_JS: &str = r#"
         if (isConnectionFailure(command, error.message)) {
           emitNetworkStatus(false, error.message);
         }
+        redirectRemoteLogin(command, error.message);
         throw error;
       },
     );
@@ -215,6 +234,7 @@ const BRIDGE_JS: &str = r#"
     directCredentials: refresh => invoke('direct_credentials', { base: target?.base, refresh: refresh === true }),
     saveAssistantImage: id => invoke('save_assistant_image', { id: String(id || '') }),
     saveToolImage: id => invoke('save_tool_image', { id: String(id || '') }),
+    saveModelTestImage: id => invoke('save_model_test_image', { id: String(id || '') }),
 
     // ── 会话 ──
     getState: query => call('GET', '/api/session' + toQuery({
@@ -412,6 +432,11 @@ const BRIDGE_JS: &str = r#"
       method: 'POST', path: '/api/models/test', body: payload || {}, apiKey: String(apiKey || ''),
     } }),
     getModelApiKeys: () => call('GET', '/api/model-access/keys'),
+    // 模型行为指纹检测：参考库状态 / 拉取更新 / 生成探针 / 本地比对评分
+    getFingerprintStatus: () => call('GET', '/api/models/fingerprint/status'),
+    refreshFingerprintBank: () => call('POST', '/api/models/fingerprint/refresh', {}),
+    generateFingerprintChallenges: payload => call('POST', '/api/models/fingerprint/challenges', payload || {}),
+    analyzeFingerprint: payload => call('POST', '/api/models/fingerprint/analyze', payload || {}),
 
     // ── 网关 API Key（多把）──
     getKeys: () => call('GET', '/api/keys'),
@@ -478,6 +503,12 @@ const BRIDGE_JS: &str = r#"
         ...(payload && Object.prototype.hasOwnProperty.call(payload, 'maxConcurrent')
           ? { maxConcurrent: payload.maxConcurrent }
           : {}),
+        ...(payload && Object.prototype.hasOwnProperty.call(payload, 'maxRpm')
+          ? { maxRpm: payload.maxRpm }
+          : {}),
+        ...(payload && Object.prototype.hasOwnProperty.call(payload, 'rpmWaitSeconds')
+          ? { rpmWaitSeconds: payload.rpmWaitSeconds }
+          : {}),
         ...(payload && Object.prototype.hasOwnProperty.call(payload, 'usageQuery')
           ? { usageQuery: payload.usageQuery }
           : {}),
@@ -521,6 +552,13 @@ const BRIDGE_JS: &str = r#"
     previewAgentProfile: payload => call('POST', '/api/agents/preview', payload || {}),
     restoreAgentClient: payload => call('POST', '/api/agents/restore', payload || {}),
     importAgentClient: payload => call('POST', '/api/agents/import', payload || {}),
+    // ── 本机 Agent 配置（连接远程服务器时操作当前电脑的客户端文件与资源）──
+    getClientAgents: options => call('GET', '/api/client-agents' + (options && options.refresh ? '?refresh=1' : '')),
+    saveClientAgentProfiles: payload => call('POST', '/api/client-agents/profiles', payload || {}),
+    applyClientAgentProfile: payload => call('POST', '/api/client-agents/apply', payload || {}),
+    previewClientAgentProfile: payload => call('POST', '/api/client-agents/preview', payload || {}),
+    restoreClientAgentClient: payload => call('POST', '/api/client-agents/restore', payload || {}),
+    importClientAgentClient: payload => call('POST', '/api/client-agents/import', payload || {}),
     getLocalDirectStatus: () => call('GET', '/api/agents/local-direct'),
     saveLocalDirectSettings: payload => call('PUT', '/api/agents/local-direct', payload || {}),
     syncLocalDirect: payload => call('POST', '/api/agents/local-direct/sync', payload || {}),
@@ -549,6 +587,23 @@ const BRIDGE_JS: &str = r#"
     // POST 是整份表单、非法形状 400 + 一句可读的中文。
     getProxySettings: () => call('GET', '/api/proxies/settings'),
     saveProxySettings: payload => call('POST', '/api/proxies/settings', payload || {}),
+    // ── 本机代理池（连接远程服务器时管理当前桌面设备的代理，供本机切号使用）──
+    getClientProxyPool: () => call('GET', '/api/client-proxies/pool'),
+    createClientProxyPoolItem: payload => call('POST', '/api/client-proxies/pool', payload || {}),
+    updateClientProxyPoolItem: payload => call('POST', '/api/client-proxies/pool/update', payload || {}),
+    setClientProxyPoolItemEnabled: payload => call('POST', '/api/client-proxies/pool/enable', payload || {}),
+    removeClientProxyPoolItem: id => call('POST', '/api/client-proxies/pool/remove', { id: String(id || '') }),
+    testClientProxyPoolItem: id => call('POST', '/api/client-proxies/pool/test', { id: String(id || '') }),
+    syncClashToClientProxyPool: () => call('POST', '/api/client-proxies/pool/sync-clash', {}),
+    testClientProxy: payload => {
+      const body = {};
+      if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+        if (Object.prototype.hasOwnProperty.call(payload, 'proxy')) body.proxy = payload.proxy;
+      }
+      return call('POST', '/api/client-proxies/test', body);
+    },
+    getClientProxySettings: () => call('GET', '/api/client-proxies/settings'),
+    saveClientProxySettings: payload => call('POST', '/api/client-proxies/settings', payload || {}),
 
     // 桌面壳的文件夹选择框：参数名与命令签名一致（camelCase ← Rust 的 snake_case）
     pickFolder: defaultDir => invoke('pick_folder', { defaultDir: defaultDir == null ? null : String(defaultDir) }),
@@ -1082,6 +1137,8 @@ const BRIDGE_JS: &str = r#"
     // 契约同 saveRetry：PUT 允许部分字段，返回生效后的全量值。
     getTimeouts: () => call('GET', '/api/timeouts'),
     saveTimeouts: patch => call('PUT', '/api/timeouts', patch),
+    getStreamKeepalive: () => call('GET', '/api/stream-keepalive'),
+    saveStreamKeepalive: patch => call('PUT', '/api/stream-keepalive', patch),
     // ── 排队等待（设置页「通用 → 排队等待」）──
     // 次数 / 单次秒数，存配置（/api/queue）。契约同 saveTimeouts。
     getQueue: () => call('GET', '/api/queue'),
@@ -1094,6 +1151,10 @@ const BRIDGE_JS: &str = r#"
     // 逐字同形（漏一侧 = 设置页那一格读不到值）。
     getImageCompress: () => call('GET', '/api/image-compress'),
     saveImageCompress: patch => call('PUT', '/api/image-compress', patch),
+
+    // ── 余额自动查询调度策略（设置页「网关 → 余额自动查询调度」与账号页快捷弹窗）──
+    getUsageSchedule: () => call('GET', '/api/usage-schedule'),
+    saveUsageSchedule: patch => call('PUT', '/api/usage-schedule', patch),
 
     // ── 验证码令牌池（设置页「网关 → 验证码令牌池」）──
     // ZCode 活动套餐通道令牌池的补货节奏（目标 / 轮询间隔 / 单轮上限），
@@ -1273,9 +1334,9 @@ const BRIDGE_JS: &str = r#"
   if (target) {
     const api = window.workbuddyDesktop;
     /*__REMOTE_STREAM__*/
-    // 这些操作依赖同机路径；渲染层按能力决定是否展示，底层还有独立的命令白名单。
+    // 这些操作依赖同机网关；pickAgentConfigFile 与 pickFolder 在远端模式下仍服务于「当前电脑」视角，由渲染层按当前视角决定是否展示。
     for (const name of ['changePort', 'checkPort', 'localIp', 'changeLanAccess', 'panelAdminStatus', 'panelRegister',
-      'pickAgentConfigFile', 'pickFolder', 'openManagedLogin', 'saveAssistantImage', 'saveToolImage']) delete api[name];
+      'openManagedLogin', 'saveAssistantImage', 'saveToolImage', 'saveModelTestImage']) delete api[name];
     api.panelSessionStatus = () => api.getBackendStatus().then(s => ({ authenticated: s.ready, registered: s.probe?.panel?.registered }));
     api.panelLogout = api.panelSessionClear = () => api.serverAction('logout');
     // 多个页面同时读状态时共用一次探测，不放大对慢速远端的请求。

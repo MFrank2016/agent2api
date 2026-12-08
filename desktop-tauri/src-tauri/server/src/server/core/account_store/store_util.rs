@@ -173,6 +173,14 @@ pub(crate) fn limit_public(value: Option<&Value>, cap: u64) -> u64 {
     value.and_then(Value::as_u64).unwrap_or(0).min(cap)
 }
 
+/// 公开形态的 `rpmWaitSeconds`（超出 RPM 后的最长排队等待秒数）：缺键按默认 60 秒。
+pub(crate) fn rpm_wait_seconds_public(value: Option<&Value>) -> u64 {
+    value
+        .and_then(Value::as_u64)
+        .map(|n| n.min(super::store_crud::MAX_RPM_WAIT_SECONDS))
+        .unwrap_or(super::store_crud::DEFAULT_RPM_WAIT_SECONDS)
+}
+
 /// 公开形态出口的 `maxConcurrent`：在 [`max_concurrent_public`] 之上套上
 /// 「本家默认并发」的口径。
 ///
@@ -207,12 +215,22 @@ pub(crate) fn max_concurrent_public_for(provider: &str, value: Option<&Value>) -
     let configured = max_concurrent_public(value);
     if provider != super::codearts_accounts::CODEARTS_PROVIDER_ID {
         if crate::server::core::plugin_host::wasm::owns(provider) {
-            if let Some(limit) = crate::server::core::plugin_host::wasm::managed_task::account_concurrency_limit(provider) {
-                return if configured > 0 { configured.min(limit) } else { limit };
+            if let Some(limit) =
+                crate::server::core::plugin_host::wasm::managed_task::account_concurrency_limit(
+                    provider,
+                )
+            {
+                return if configured > 0 {
+                    configured.min(limit)
+                } else {
+                    limit
+                };
             }
         }
         let declared = crate::server::core::plugin_host::account_features_of(provider)
-            .and_then(|features| features.concurrency_default).map(u64::from).unwrap_or(0);
+            .and_then(|features| features.concurrency_default)
+            .map(u64::from)
+            .unwrap_or(0);
         return if configured > 0 { configured } else { declared };
     }
     if configured == 0 {

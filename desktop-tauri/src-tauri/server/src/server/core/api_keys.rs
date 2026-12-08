@@ -218,6 +218,10 @@ pub struct ApiKeyEntry {
     pub created_at: i64,
     /// 可用提供商白名单（provider id 字符串）；**空 = 不限制**（见模块头）
     pub allowed_providers: Vec<String>,
+    /// 可用账号白名单（账号 id 字符串，精确匹配）；**空 = 不限制**
+    pub allowed_accounts: Vec<String>,
+    /// 直接绑定的对话路由组白名单（路由组 id 字符串，精确匹配）；**空 = 不限制**
+    pub allowed_routing_groups: Vec<String>,
     /// 可用模型白名单（**对外模型名**，含映射 alias）；**空 = 不限制**
     pub allowed_models: Vec<String>,
     /// 配额上限（窗口内累计 Token）；**`None` = 无限，这是默认值**。
@@ -278,6 +282,23 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
             continue;
         }
         if out.iter().any(|known| known.eq_ignore_ascii_case(text)) {
+            continue;
+        }
+        out.push(text.to_string());
+    }
+    out
+}
+
+/// 与 `string_list` 相同的读侧容错逻辑，但按**精确字符串**去重（供账号 ID、路由组 ID 使用）。
+fn exact_string_list(value: Option<&Value>) -> Vec<String> {
+    let Some(Value::Array(items)) = value else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        let Some(text) = item.as_str() else { continue };
+        let text = text.trim();
+        if text.is_empty() || out.iter().any(|known| known == text) {
             continue;
         }
         out.push(text.to_string());
@@ -486,6 +507,8 @@ impl ApiKeyEntry {
             enabled: !matches!(value.get("enabled"), Some(Value::Bool(false))),
             created_at: value.get("createdAt").and_then(Value::as_i64).unwrap_or(0),
             allowed_providers: string_list(value.get("allowedProviders")),
+            allowed_accounts: exact_string_list(value.get("allowedAccounts")),
+            allowed_routing_groups: exact_string_list(value.get("allowedRoutingGroups")),
             allowed_models: string_list(value.get("allowedModels")),
             // 配额：缺失 / 脏值一律读成「无限」（见 `quota_tokens_from`）
             quota_tokens: quota_tokens_from(value.get("quotaTokens")),
@@ -525,6 +548,8 @@ impl ApiKeyEntry {
             "enabled": self.enabled,
             "createdAt": self.created_at,
             "allowedProviders": list_value(&self.allowed_providers),
+            "allowedAccounts": list_value(&self.allowed_accounts),
+            "allowedRoutingGroups": list_value(&self.allowed_routing_groups),
             "allowedModels": list_value(&self.allowed_models),
             // 恒写：无限也要显式是 null（见 `quota_reset_from` 的说明）
             "quotaTokens": match self.quota_tokens {
@@ -553,6 +578,8 @@ impl ApiKeyEntry {
             "enabled": self.enabled,
             "createdAt": self.created_at,
             "allowedProviders": list_value(&self.allowed_providers),
+            "allowedAccounts": list_value(&self.allowed_accounts),
+            "allowedRoutingGroups": list_value(&self.allowed_routing_groups),
             "allowedModels": list_value(&self.allowed_models),
             "quotaTokens": match self.quota_tokens {
                 Some(tokens) => Value::from(tokens),
@@ -666,6 +693,8 @@ fn legacy_entry_from_str(stored: &str) -> Option<ApiKeyEntry> {
         // 旧字段形态的 Key 从来没有白名单概念 —— 空 = 不限制，
         // 与它升级前的行为（放行一切）逐字一致
         allowed_providers: Vec::new(),
+        allowed_accounts: Vec::new(),
+        allowed_routing_groups: Vec::new(),
         allowed_models: Vec::new(),
         quota_tokens: None,
         quota_reset: QuotaReset::Daily,
@@ -917,6 +946,8 @@ pub fn add(
     name: &str,
     key: Option<&str>,
     allowed_providers: Vec<String>,
+    allowed_accounts: Vec<String>,
+    allowed_routing_groups: Vec<String>,
     allowed_models: Vec<String>,
     quota: QuotaSpec,
     usage_limit: Option<KeyUsageLimit>,
@@ -943,6 +974,8 @@ pub fn add(
         enabled: true,
         created_at,
         allowed_providers,
+        allowed_accounts,
+        allowed_routing_groups,
         allowed_models,
         // 只接受正数（与读侧的 `quota_tokens_from` 同一口径：0 / 负数 = 无限）
         quota_tokens: quota.tokens.filter(|tokens| *tokens > 0),
@@ -977,6 +1010,8 @@ pub fn update(
     name: Option<&str>,
     enabled: Option<bool>,
     allowed_providers: Option<Vec<String>>,
+    allowed_accounts: Option<Vec<String>>,
+    allowed_routing_groups: Option<Vec<String>>,
     allowed_models: Option<Vec<String>>,
     quota: QuotaPatch,
     usage_limit: Option<Option<KeyUsageLimit>>,
@@ -994,6 +1029,12 @@ pub fn update(
     }
     if let Some(list) = allowed_providers {
         entry.allowed_providers = list;
+    }
+    if let Some(list) = allowed_accounts {
+        entry.allowed_accounts = list;
+    }
+    if let Some(list) = allowed_routing_groups {
+        entry.allowed_routing_groups = list;
     }
     if let Some(list) = allowed_models {
         entry.allowed_models = list;

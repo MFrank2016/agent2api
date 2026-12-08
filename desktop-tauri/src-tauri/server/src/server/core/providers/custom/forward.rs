@@ -324,6 +324,7 @@ pub(crate) async fn forward(
     // 回复还原要用**这一次成功尝试**的会话（Task 5.3）：发送已经完成，
     // 会话从传输层取出来交给响应侧（`None` = 未脱敏，逐字节透传）。
     let mask_session = transport.mask_session.take();
+    telemetry.note_upstream_request_id(response.headers());
 
     // ── 响应：2xx 打包 outcome；非 2xx 分类（见模块头）────────────────
     let status = response.status().as_u16();
@@ -705,6 +706,7 @@ async fn forward_translated(
     // 回复还原要用**这一次成功尝试**的会话（Task 5.3）：发送已经完成，
     // 会话从传输层取出来交给响应侧（`None` = 未脱敏，逐字节透传）。
     let mask_session = transport.mask_session.take();
+    telemetry.note_upstream_request_id(response.headers());
 
     // ── 响应：2xx 打包 outcome；非 2xx 分类（与 chat 分支同一套）──────
     // 两种协议的错误体形状不同（responses 是 {error:{message}}、anthropic

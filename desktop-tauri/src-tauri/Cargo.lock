@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "agent2api-server"
-version = "3.6.3"
+version = "3.6.4"
 dependencies = [
  "aead-stream",
  "aes",
@@ -135,6 +135,7 @@ dependencies = [
  "yaml-edit",
  "zeroize",
  "zip",
+ "zstd",
 ]
 
 [[package]]
@@ -2565,6 +2566,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "h2"
+version = "0.4.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b634322c4924093fe6a6e05ecbe5717cd3c6014934455f4ae8e5cf14ba3264a8"
+dependencies = [
+ "atomic-waker",
+ "bytes",
+ "fnv",
+ "futures-core",
+ "futures-sink",
+ "http",
+ "indexmap 2.14.2",
+ "slab",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2752,6 +2772,7 @@ dependencies = [
  "bytes",
  "futures-channel",
  "futures-core",
+ "h2",
  "http",
  "http-body",
  "httparse",
@@ -4864,6 +4885,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-util",
+ "h2",
  "http",
  "http-body",
  "http-body-util",
@@ -8090,7 +8112,7 @@ dependencies = [
 
 [[package]]
 name = "workbuddy-proxy-desktop"
-version = "3.6.3"
+version = "3.6.4"
 dependencies = [
  "aes",
  "aes-gcm",

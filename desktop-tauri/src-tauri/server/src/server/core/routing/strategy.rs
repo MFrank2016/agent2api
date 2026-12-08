@@ -218,7 +218,9 @@ struct RoutingInner {
 
 impl RoutingState {
     pub fn new() -> Self {
-        Self { inner: Arc::new(Mutex::new(RoutingInner::default())) }
+        Self {
+            inner: Arc::new(Mutex::new(RoutingInner::default())),
+        }
     }
 
     /// 取状态表锁；锁中毒不致命（与 `upstream::connections` 同一策略）
@@ -812,12 +814,18 @@ mod tests {
         })
     }
 
-    fn settings(default: RoutingStrategy, providers: &[(&str, RoutingStrategy)]) -> RoutingStrategySettings {
+    fn settings(
+        default: RoutingStrategy,
+        providers: &[(&str, RoutingStrategy)],
+    ) -> RoutingStrategySettings {
         let mut table = std::collections::BTreeMap::new();
         for (id, strategy) in providers {
             table.insert((*id).to_string(), *strategy);
         }
-        RoutingStrategySettings { default, providers: table }
+        RoutingStrategySettings {
+            default,
+            providers: table,
+        }
     }
 
     fn pick(
@@ -829,8 +837,17 @@ mod tests {
     ) -> Option<String> {
         let keys = CooldownKeys::new("m");
         let config = settings(strategy, &[]);
-        pick_account(accounts, &keys, counts, &[], 1_000, &config, state, balances)
-            .and_then(|value| account_id(&value).map(str::to_string))
+        pick_account(
+            accounts,
+            &keys,
+            counts,
+            &[],
+            1_000,
+            &config,
+            state,
+            balances,
+        )
+        .and_then(|value| account_id(&value).map(str::to_string))
     }
 
     #[test]
@@ -838,7 +855,10 @@ mod tests {
         for strategy in RoutingStrategy::ALL {
             assert_eq!(RoutingStrategy::parse(strategy.as_str()), Some(strategy));
         }
-        assert_eq!(RoutingStrategy::parse("  ROUND-ROBIN "), Some(RoutingStrategy::RoundRobin));
+        assert_eq!(
+            RoutingStrategy::parse("  ROUND-ROBIN "),
+            Some(RoutingStrategy::RoundRobin)
+        );
         assert_eq!(RoutingStrategy::parse("bogus"), None);
         assert_eq!(RoutingStrategy::parse(""), None);
     }
@@ -866,8 +886,16 @@ mod tests {
         let config = RoutingStrategySettings::default();
         let state = RoutingState::new();
         let balances = HashMap::new();
-        let with_strategy =
-            pick_account(&accounts, &keys, &counts, &[], 1_000, &config, &state, &balances);
+        let with_strategy = pick_account(
+            &accounts,
+            &keys,
+            &counts,
+            &[],
+            1_000,
+            &config,
+            &state,
+            &balances,
+        );
         let by_priority =
             super::super::pick_account_by_priority(&accounts, &keys, &counts, &[], 1_000);
         assert_eq!(with_strategy, by_priority);
@@ -1097,18 +1125,48 @@ mod tests {
         let state = RoutingState::new();
         let config = settings(
             RoutingStrategy::RoundRobin,
-            &[("p", RoutingStrategy::RoundRobin), ("q", RoutingStrategy::Priority)],
+            &[
+                ("p", RoutingStrategy::RoundRobin),
+                ("q", RoutingStrategy::Priority),
+            ],
         );
         let keys = CooldownKeys::new("m");
         let counts = HashMap::new();
         let balances = HashMap::new();
         // 第一次：队首组是 q（优先级 90）→ 取 q1
-        let first = pick_account(&accounts, &keys, &counts, &[], 1_000, &config, &state, &balances);
+        let first = pick_account(
+            &accounts,
+            &keys,
+            &counts,
+            &[],
+            1_000,
+            &config,
+            &state,
+            &balances,
+        );
         assert_eq!(account_id(&first.unwrap_or(Value::Null)), Some("q1"));
         // 移除 q 的账号后，队首组变成 p，轮询在 p 内展开
         let only_p = vec![account("p1", "p", 100, 2), account("p2", "p", 101, 3)];
-        let p_first = pick_account(&only_p, &keys, &counts, &[], 1_000, &config, &state, &balances);
-        let p_second = pick_account(&only_p, &keys, &counts, &[], 1_000, &config, &state, &balances);
+        let p_first = pick_account(
+            &only_p,
+            &keys,
+            &counts,
+            &[],
+            1_000,
+            &config,
+            &state,
+            &balances,
+        );
+        let p_second = pick_account(
+            &only_p,
+            &keys,
+            &counts,
+            &[],
+            1_000,
+            &config,
+            &state,
+            &balances,
+        );
         assert_eq!(account_id(&p_first.unwrap_or(Value::Null)), Some("p1"));
         assert_eq!(account_id(&p_second.unwrap_or(Value::Null)), Some("p2"));
     }
@@ -1128,11 +1186,23 @@ mod tests {
         let balances = HashMap::new();
         let seq: Vec<Option<String>> = (0..3)
             .map(|_| {
-                pick_account(&accounts, &keys, &counts, &[], 1_000, &config, &state, &balances)
-                    .and_then(|value| account_id(&value).map(str::to_string))
+                pick_account(
+                    &accounts,
+                    &keys,
+                    &counts,
+                    &[],
+                    1_000,
+                    &config,
+                    &state,
+                    &balances,
+                )
+                .and_then(|value| account_id(&value).map(str::to_string))
             })
             .collect();
-        assert_eq!(seq, vec![Some("p1".into()), Some("p2".into()), Some("q1".into())]);
+        assert_eq!(
+            seq,
+            vec![Some("p1".into()), Some("p2".into()), Some("q1".into())]
+        );
     }
 
     #[test]
@@ -1153,13 +1223,24 @@ mod tests {
         let balances = HashMap::new();
         let seq: Vec<Option<String>> = (0..3)
             .map(|_| {
-                pick_account(&accounts, &keys, &counts, &[], 1_000, &config, &state, &balances)
-                    .and_then(|value| account_id(&value).map(str::to_string))
+                pick_account(
+                    &accounts,
+                    &keys,
+                    &counts,
+                    &[],
+                    1_000,
+                    &config,
+                    &state,
+                    &balances,
+                )
+                .and_then(|value| account_id(&value).map(str::to_string))
             })
             .collect();
-        assert_eq!(seq, vec![Some("p1".into()), Some("p2".into()), Some("q1".into())]);
+        assert_eq!(
+            seq,
+            vec![Some("p1".into()), Some("p2".into()), Some("q1".into())]
+        );
     }
-
 
     // ─── Task 4.3：旧 `order_group` vs 新 `order_seats` 的等价性 ─────────
     //

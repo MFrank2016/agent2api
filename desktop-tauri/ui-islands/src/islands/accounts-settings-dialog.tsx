@@ -27,6 +27,8 @@ import {
   ACCOUNT_MAX_ACCOUNTS as ACCOUNTS_MAX,
   ACCOUNT_QUEUE_MAX as QUEUE_MAX,
   ACCOUNT_RPM_MAX as RPM_MAX,
+  ACCOUNT_RPM_WAIT_DEFAULT as RPM_WAIT_DEFAULT,
+  ACCOUNT_RPM_WAIT_MAX as RPM_WAIT_MAX,
   errorMessage,
   esc,
   shared,
@@ -59,7 +61,11 @@ import {
   readBalanceQueryChanges,
   type BalanceFieldKey,
 } from "./balance-query";
-import { UserAgentInput, useUserAgentPresets, userAgentEditable } from './add-account-user-agent'
+import {
+  UserAgentInput,
+  useUserAgentPresets,
+  userAgentEditable,
+} from "./add-account-user-agent";
 import {
   limiterDraftOf,
   LimiterSection,
@@ -116,10 +122,16 @@ function labelOf(account: AccountLike | null | undefined): string {
   return displayNameOf(account) || account?.id || "";
 }
 
-export function AccountSettingsDialog({ id, onClose, initialAccount, routeContext }: {
-  id: string; onClose: () => void
-  initialAccount?: AccountRecord
-  routeContext?: React.ReactNode
+export function AccountSettingsDialog({
+  id,
+  onClose,
+  initialAccount,
+  routeContext,
+}: {
+  id: string;
+  onClose: () => void;
+  initialAccount?: AccountRecord;
+  routeContext?: React.ReactNode;
 }) {
   const [account, setAccount] = React.useState(
     () => initialAccount || findAccount(id),
@@ -130,23 +142,28 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
   );
   const [name, setName] = React.useState(account?.name || "");
   /** 账号级自定义 User-Agent 草稿（空串 = 用该家自己的默认值） */
-  const [userAgent, setUserAgent] = React.useState(account?.userAgent || '')
-  const uaPresets = useUserAgentPresets()
+  const [userAgent, setUserAgent] = React.useState(account?.userAgent || "");
+  const uaPresets = useUserAgentPresets();
   // 会话式家由插件自己拼出站头，网关覆盖不到 —— 整段不渲染；
   // 后端给了逐家判定（userAgentOverridable）时以后端为准
-  const uaEditable = account?.userAgentOverridable ?? userAgentEditable(providerOf(account || { id }))
+  const uaEditable =
+    account?.userAgentOverridable ??
+    userAgentEditable(providerOf(account || { id }));
   const [proxyDraft, setProxyDraft] = React.useState<ProxyDraft>(() =>
     draftOfProxy(account?.proxy),
   );
   const [balanceToken, setBalanceToken] = React.useState("");
   // ZCode 的「使用哪个套餐」草稿（非 ZCode 账号恒为空串，那一段也不渲染）
-  const [planChannel, setPlanChannel] = React.useState(() => zcodePlanOf(account))
-  const [busy, setBusy] = React.useState(false)
-  const [status, setStatus] = React.useState<React.ReactNode>('')
-  const [provider, setProvider] = React.useState<ProviderSettings | null>(null)
-  const [providerName, setProviderName] = React.useState('')
-  const [providerProtocol, setProviderProtocol] = React.useState('chat_completions')
-  const [providerBaseUrl, setProviderBaseUrl] = React.useState('')
+  const [planChannel, setPlanChannel] = React.useState(() =>
+    zcodePlanOf(account),
+  );
+  const [busy, setBusy] = React.useState(false);
+  const [status, setStatus] = React.useState<React.ReactNode>("");
+  const [provider, setProvider] = React.useState<ProviderSettings | null>(null);
+  const [providerName, setProviderName] = React.useState("");
+  const [providerProtocol, setProviderProtocol] =
+    React.useState("chat_completions");
+  const [providerBaseUrl, setProviderBaseUrl] = React.useState("");
   /** 客户端形态伪装草稿（'' = 不伪装；'opencode' = 按官方 CLI 形状补齐请求） */
   const [providerEmulation, setProviderEmulation] = React.useState("");
   /** 自定义账号的凭证草稿：新 Key（留空 = 不改，走「清除」按钮）与「无需鉴权」勾选 */
@@ -169,13 +186,22 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
     limiterDraftOf(account),
   );
   // 分组导航的当前页（弹窗按账号 id 挂载，切账号自然回到「基本」）
-  const [pane, setPane] = React.useState<PaneId>('basic')
+  const [pane, setPane] = React.useState<PaneId>("basic");
+  // 并发上限草稿（原列表 ⋯ 菜单的 conc-dialog 迁入「基本」分组）：0~999，0 = 不限
   // 并发上限草稿（原列表 ⋯ 菜单的 conc-dialog 迁入「基本」分组）：0~999，0 = 不限
   const [concDraft, setConcDraft] = React.useState(() =>
     String(Number(account?.maxConcurrent) || 0),
   );
   const [rpmDraft, setRpmDraft] = React.useState(() =>
     String(Number(account?.maxRpm) || 0),
+  );
+  // 超速最长等待时间（秒，默认 60，0 = 不等待）
+  const [rpmWaitDraft, setRpmWaitDraft] = React.useState(() =>
+    String(
+      typeof account?.rpmWaitSeconds === "number"
+        ? account.rpmWaitSeconds
+        : RPM_WAIT_DEFAULT,
+    ),
   );
   const [accountsCapDraft, setAccountsCapDraft] = React.useState(() =>
     String(Number(account?.maxAccounts) || 0),
@@ -188,20 +214,61 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
   const paneScroll = React.useRef<HTMLDivElement | null>(null);
   const panePositions = React.useRef<Partial<Record<PaneId, number>>>({});
   const initial = React.useRef({
-    enabled, allowRouteSkip, name, userAgent, proxyDraft, planChannel, usageDraft,
-    balanceQueryDraft, limiterDraft, concDraft, noAuthDraft,
-    rpmDraft, accountsCapDraft, queueDraft,
-  })
-  const credentialLabel = providerOf(account).startsWith('custom-') ? t('凭证设置') : t('凭证与套餐')
-  const paneInfo: Record<PaneId, { title: string; description: string; icon: string }> = {
-    basic: { title: t('基本信息'), description: t('设置账号名称、启用状态与转发行为。'), icon: 'sliders' },
-    credential: { title: credentialLabel, description: t('管理当前账号的凭证与可用套餐。'), icon: 'key' },
-    query: { title: t('查询设置'), description: t('配置余额查询凭证、自动刷新间隔与失败重试。'), icon: 'refresh' },
-    limiter: { title: t('限制器'), description: t('用明确的规则保护当前账号的额度。'), icon: 'shield' },
-    network: { title: t('网络'), description: t('设置当前账号访问上游的出网方式。'), icon: 'proxies' },
-    provider: { title: t('连接设置'), description: t('统一管理提供商的协议、地址与兼容选项。'), icon: 'agent' },
-  }
-  const currentPane = paneInfo[pane]
+    enabled,
+    allowRouteSkip,
+    name,
+    userAgent,
+    proxyDraft,
+    planChannel,
+    usageDraft,
+    balanceQueryDraft,
+    limiterDraft,
+    concDraft,
+    rpmDraft,
+    rpmWaitDraft,
+    noAuthDraft,
+    accountsCapDraft,
+    queueDraft,
+  });
+  const credentialLabel = providerOf(account).startsWith("custom-")
+    ? t("凭证设置")
+    : t("凭证与套餐");
+  const paneInfo: Record<
+    PaneId,
+    { title: string; description: string; icon: string }
+  > = {
+    basic: {
+      title: t("基本信息"),
+      description: t("设置账号名称、启用状态与转发行为。"),
+      icon: "sliders",
+    },
+    credential: {
+      title: credentialLabel,
+      description: t("管理当前账号的凭证与可用套餐。"),
+      icon: "key",
+    },
+    query: {
+      title: t("查询设置"),
+      description: t("配置余额查询凭证、自动刷新间隔与失败重试。"),
+      icon: "refresh",
+    },
+    limiter: {
+      title: t("限制器"),
+      description: t("用明确的规则保护当前账号的额度。"),
+      icon: "shield",
+    },
+    network: {
+      title: t("网络"),
+      description: t("设置当前账号访问上游的出网方式。"),
+      icon: "proxies",
+    },
+    provider: {
+      title: t("连接设置"),
+      description: t("统一管理提供商的协议、地址与兼容选项。"),
+      icon: "agent",
+    },
+  };
+  const currentPane = paneInfo[pane];
   React.useLayoutEffect(() => {
     if (paneScroll.current)
       paneScroll.current.scrollTop = panePositions.current[pane] || 0;
@@ -319,6 +386,7 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
       userAgent.trim() !== before.userAgent ||
       concDraft !== before.concDraft ||
       rpmDraft !== before.rpmDraft ||
+      rpmWaitDraft !== before.rpmWaitDraft ||
       accountsCapDraft !== before.accountsCapDraft ||
       queueDraft !== before.queueDraft,
     credential:
@@ -330,13 +398,16 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
       !same(balanceQueryDraft, before.balanceQueryDraft),
     limiter: !same(limiterDraft, before.limiterDraft),
     network: !same(proxyDraft, before.proxyDraft),
-    provider: Boolean(provider && (
-      providerName.trim() !== (provider.name || '') || providerProtocol !== (provider.protocol || 'chat_completions')
-      || providerBaseUrl.trim() !== (provider.baseUrl || '') || providerEmulation !== (provider.clientEmulation || '')
-    )),
-  }
-  const dirtyCount = Object.values(dirtyPanes).filter(Boolean).length
-  const interactionBusy = busy || confirming
+    provider: Boolean(
+      provider &&
+      (providerName.trim() !== (provider.name || "") ||
+        providerProtocol !== (provider.protocol || "chat_completions") ||
+        providerBaseUrl.trim() !== (provider.baseUrl || "") ||
+        providerEmulation !== (provider.clientEmulation || "")),
+    ),
+  };
+  const dirtyCount = Object.values(dirtyPanes).filter(Boolean).length;
+  const interactionBusy = busy || confirming;
 
   async function askConfirmation(
     title: string,
@@ -714,6 +785,29 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
       }
       limitPatch[limit.key] = parsed.value;
     }
+    // 超速最长等待（秒，默认 60，0 = 不等待）：只在真的改了时带上
+    if (rpmWaitDraft !== initial.current.rpmWaitDraft) {
+      const rpmWaitRaw = Number(rpmWaitDraft.trim() || "0");
+      if (
+        !Number.isFinite(rpmWaitRaw) ||
+        !Number.isInteger(rpmWaitRaw) ||
+        rpmWaitRaw < 0 ||
+        rpmWaitRaw > RPM_WAIT_MAX
+      ) {
+        selectPane("basic");
+        setStatus(
+          <span className="text-destructive">
+            {t("超速最长等待必须是 0~{max} 的整数秒", { max: RPM_WAIT_MAX })}
+          </span>,
+        );
+        toast(
+          t("超速最长等待必须是 0~{max} 的整数秒", { max: RPM_WAIT_MAX }),
+          "err",
+        );
+        return;
+      }
+      limitPatch.rpmWaitSeconds = rpmWaitRaw;
+    }
     const concCurrent = Number(target.maxConcurrent) || 0;
     const concPatch: Record<string, unknown> =
       concNext !== concCurrent ? { maxConcurrent: concNext } : {};
@@ -754,10 +848,12 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
       const nextName = name.trim() || target.name;
       // 空串 = 清除自定义 UA（后端 `apply_patch` 把空串解释成「回到该家默认」）。
       // 只在真的改了时带上，避免每次保存都多一条「User-Agent → 默认」的变更日志。
-      const nextUserAgent = userAgent.trim()
+      const nextUserAgent = userAgent.trim();
       const saved = await updateAccountConfirmed(id, {
         ...(nextName !== target.name ? { name: nextName } : {}),
-        ...(uaEditable && nextUserAgent !== (target.userAgent || '').trim() ? { userAgent: nextUserAgent } : {}),
+        ...(uaEditable && nextUserAgent !== (target.userAgent || "").trim()
+          ? { userAgent: nextUserAgent }
+          : {}),
         enabled,
         allowRouteSkip,
         proxy,
@@ -842,11 +938,21 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
   }
 
   // 内置账号仅在有余额凭证或套餐通道时显示凭证分区。
-  const concDefault = Number(providerFeatures(providerOf(target)).concurrencyDefault) || 0
-  const hasCredentialPane = isCatpaw || isCustomAccount || supportsPlanChannel(target)
-  const accountPanes: PaneId[] = ['basic', ...(hasCredentialPane ? ['credential' as const] : []),
-    ...(supportsUsage(target) ? ['query' as const] : []), 'limiter', 'network']
-  const providerLabel = provider?.name || shared().wbProviders?.labelOf?.(providerOf(target)) || providerOf(target)
+  const concDefault =
+    Number(providerFeatures(providerOf(target)).concurrencyDefault) || 0;
+  const hasCredentialPane =
+    isCatpaw || isCustomAccount || supportsPlanChannel(target);
+  const accountPanes: PaneId[] = [
+    "basic",
+    ...(hasCredentialPane ? ["credential" as const] : []),
+    ...(supportsUsage(target) ? ["query" as const] : []),
+    "limiter",
+    "network",
+  ];
+  const providerLabel =
+    provider?.name ||
+    shared().wbProviders?.labelOf?.(providerOf(target)) ||
+    providerOf(target);
 
   async function removeProvider(): Promise<void> {
     if (interactionBusy || actionLock.current || !provider) return;
@@ -1150,24 +1256,83 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
                             />
                           </Field>
                         </Field>
+                        <Field className="acct-dlg-concurrency">
+                          <div>
+                            <FieldLabel htmlFor="account-rpm-input">
+                              {t("请求速率上限（RPM）")}
+                            </FieldLabel>
+                            <FieldDescription>
+                              {t(
+                                "每分钟最多发出的请求数（60 秒滑动窗口）；超速时优先切换其他账号，全满后排队等待。",
+                              )}
+                            </FieldDescription>
+                          </div>
+                          <Input
+                            id="account-rpm-input"
+                            type="number"
+                            min={0}
+                            max={RPM_MAX}
+                            step={1}
+                            value={rpmDraft}
+                            onChange={(event) =>
+                              setRpmDraft(event.currentTarget.value)
+                            }
+                          />
+                        </Field>
+                        {Number(rpmDraft) > 0 ? (
+                          <Field className="acct-dlg-concurrency">
+                            <div>
+                              <FieldLabel htmlFor="account-rpm-wait-input">
+                                {t("超速最长等待（秒）")}
+                              </FieldLabel>
+                              <FieldDescription>
+                                {t(
+                                  "可用账号均达速率上限时的最长排队时长；填 0 表示不等待，直接返回 429。",
+                                )}
+                              </FieldDescription>
+                            </div>
+                            <Input
+                              id="account-rpm-wait-input"
+                              type="number"
+                              min={0}
+                              max={RPM_WAIT_MAX}
+                              step={1}
+                              value={rpmWaitDraft}
+                              onChange={(event) =>
+                                setRpmWaitDraft(event.currentTarget.value)
+                              }
+                            />
+                          </Field>
+                        ) : null}
                       </SettingGroup>
                       <p className="detail acct-dlg-hint">
                         {concDefault > 0
-                          ? t("0 = 按本家默认 {default}", {
+                          ? t("并发 0 = 按本家默认 {default}；速率 0 = 不限", {
                               default: concDefault,
                             })
                           : t("0 = 不限")}
                       </p>
-                      {uaEditable ? <SettingGroup title={t('请求标识')}>
-                        <Field className='acct-dlg-field'>
-                          <FieldLabel htmlFor='account-user-agent'>User-Agent</FieldLabel>
-                          <UserAgentInput id='account-user-agent' value={userAgent}
-                            onChange={setUserAgent} presets={uaPresets} disabled={interactionBusy} />
-                          <FieldDescription>
-                            {t('用于当前账号的对话、余额查询、模型拉取、模型测试、签到及凭证刷新等上游请求。留空使用提供商默认值；可选预置或直接填写。')}
-                          </FieldDescription>
-                        </Field>
-                      </SettingGroup> : null}
+                      {uaEditable ? (
+                        <SettingGroup title={t("请求标识")}>
+                          <Field className="acct-dlg-field">
+                            <FieldLabel htmlFor="account-user-agent">
+                              User-Agent
+                            </FieldLabel>
+                            <UserAgentInput
+                              id="account-user-agent"
+                              value={userAgent}
+                              onChange={setUserAgent}
+                              presets={uaPresets}
+                              disabled={interactionBusy}
+                            />
+                            <FieldDescription>
+                              {t(
+                                "用于当前账号的对话、余额查询、模型拉取、模型测试、签到及凭证刷新等上游请求。留空使用提供商默认值；可选预置或直接填写。",
+                              )}
+                            </FieldDescription>
+                          </Field>
+                        </SettingGroup>
+                      ) : null}
                       {routeContext ? (
                         <div className="acct-dlg-route-context">
                           {routeContext}
@@ -1181,35 +1346,113 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
                     </>
                   ) : null}
 
-                  {pane === 'credential' && hasCredentialPane ? <>
-                    {isCatpaw ? <BalanceTokenField configured={account.hasBalanceToken === true} value={balanceToken}
-                      onChange={setBalanceToken} clearBusy={interactionBusy} onClear={() => void clearBalanceToken()} /> : null}
-                    {isCustomAccount ? <CustomCredentialFields hasApiKey={target.hasApiKey === true} noAuth={noAuthDraft}
-                      value={apiKeyDraft} clearBusy={interactionBusy} onClear={() => void clearApiKey()}
-                      onValue={next => { setApiKeyDraft(next); if (next.trim()) setNoAuthDraft(false) }}
-                      onToggleNoAuth={next => { setNoAuthDraft(next); if (next) setApiKeyDraft('') }} /> : null}
-                    {supportsPlanChannel(target) ? <SettingGroup title={t('使用套餐')}>
-                      <PlanChannelField plan={planChannel} hasJwt={account.canClaim === true} onChange={setPlanChannel} />
-                    </SettingGroup> : null}
-                    {provider ? <div className='acct-dlg-related'>
-                      <AccountSettingsIcon name='agent' size={18} />
-                      <div><h3>{t('要修改连接地址或协议？')}</h3><p>{t('{count} 个账号共用提供商的连接配置。', { count: providerCount })}</p></div>
-                      <Button variant='link' size='xs' onClick={() => selectPane('provider')}>{t('连接设置')}<AccountSettingsIcon name='caretRight' size={12} /></Button>
-                    </div> : null}
-                  </> : null}
+                  {pane === "credential" && hasCredentialPane ? (
+                    <>
+                      {isCatpaw ? (
+                        <BalanceTokenField
+                          configured={account.hasBalanceToken === true}
+                          value={balanceToken}
+                          onChange={setBalanceToken}
+                          clearBusy={interactionBusy}
+                          onClear={() => void clearBalanceToken()}
+                        />
+                      ) : null}
+                      {isCustomAccount ? (
+                        <CustomCredentialFields
+                          hasApiKey={target.hasApiKey === true}
+                          noAuth={noAuthDraft}
+                          value={apiKeyDraft}
+                          clearBusy={interactionBusy}
+                          onClear={() => void clearApiKey()}
+                          onValue={(next) => {
+                            setApiKeyDraft(next);
+                            if (next.trim()) setNoAuthDraft(false);
+                          }}
+                          onToggleNoAuth={(next) => {
+                            setNoAuthDraft(next);
+                            if (next) setApiKeyDraft("");
+                          }}
+                        />
+                      ) : null}
+                      {supportsPlanChannel(target) ? (
+                        <SettingGroup title={t("使用套餐")}>
+                          <PlanChannelField
+                            plan={planChannel}
+                            hasJwt={account.canClaim === true}
+                            onChange={setPlanChannel}
+                          />
+                        </SettingGroup>
+                      ) : null}
+                      {provider ? (
+                        <div className="acct-dlg-related">
+                          <AccountSettingsIcon name="agent" size={18} />
+                          <div>
+                            <h3>{t("要修改连接地址或协议？")}</h3>
+                            <p>
+                              {t("{count} 个账号共用提供商的连接配置。", {
+                                count: providerCount,
+                              })}
+                            </p>
+                          </div>
+                          <Button
+                            variant="link"
+                            size="xs"
+                            onClick={() => selectPane("provider")}
+                          >
+                            {t("连接设置")}
+                            <AccountSettingsIcon name="caretRight" size={12} />
+                          </Button>
+                        </div>
+                      ) : null}
+                    </>
+                  ) : null}
 
-                  {pane === 'query' && supportsUsage(target) ? <>
-                    <SettingGroup title={t('余额查询')}>
-                      <UsageSettingsSection draft={usageDraft} onChange={setUsageDraft} />
-                    </SettingGroup>
-                    {balanceSpec ? <SettingGroup title={t('查询凭证')} action={<Badge variant='secondary' shape='tag'>{balanceSpec.label}</Badge>}>
-                      <BalanceQuerySection spec={balanceSpec} values={balanceQueryDraft} configured={balanceConfigured}
-                        onValue={(key, next) => setBalanceQueryDraft(prev => ({ ...prev, [key]: next }))}
-                        onClear={key => void clearBalanceQueryField(key)} clearBusy={interactionBusy} idPrefix='account-balance-query' />
-                      {balanceNeedsCredentials ? <p className='detail acct-dlg-inline-note'>{t('查询凭证还没配齐：填好后余额列才有读数，在此之前会显示「未配置」。')}</p> : null}
-                    </SettingGroup> : null}
-                    <p className='detail acct-dlg-group-note'><AccountSettingsIcon name='info' size={14} />{t('余额读数也是限制器余额规则的数据来源。')}</p>
-                  </> : null}
+                  {pane === "query" && supportsUsage(target) ? (
+                    <>
+                      <SettingGroup title={t("余额查询")}>
+                        <UsageSettingsSection
+                          draft={usageDraft}
+                          onChange={setUsageDraft}
+                        />
+                      </SettingGroup>
+                      {balanceSpec ? (
+                        <SettingGroup
+                          title={t("查询凭证")}
+                          action={
+                            <Badge variant="secondary" shape="tag">
+                              {balanceSpec.label}
+                            </Badge>
+                          }
+                        >
+                          <BalanceQuerySection
+                            spec={balanceSpec}
+                            values={balanceQueryDraft}
+                            configured={balanceConfigured}
+                            onValue={(key, next) =>
+                              setBalanceQueryDraft((prev) => ({
+                                ...prev,
+                                [key]: next,
+                              }))
+                            }
+                            onClear={(key) => void clearBalanceQueryField(key)}
+                            clearBusy={interactionBusy}
+                            idPrefix="account-balance-query"
+                          />
+                          {balanceNeedsCredentials ? (
+                            <p className="detail acct-dlg-inline-note">
+                              {t(
+                                "查询凭证还没配齐：填好后余额列才有读数，在此之前会显示「未配置」。",
+                              )}
+                            </p>
+                          ) : null}
+                        </SettingGroup>
+                      ) : null}
+                      <p className="detail acct-dlg-group-note">
+                        <AccountSettingsIcon name="info" size={14} />
+                        {t("余额读数也是限制器余额规则的数据来源。")}
+                      </p>
+                    </>
+                  ) : null}
 
                   {pane === "limiter" ? (
                     <>

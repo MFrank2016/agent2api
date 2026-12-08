@@ -354,62 +354,57 @@ export type MaskingPatch = {
 /** 本页用到的壳 / HTTP 桥（方法名与 bridge.rs 一一对应，一个都不能改） */
 export type SettingsBridge = {
   /** 'desktop' | 'web'：面板登录那一块只在网页端有意义 */
-  platform?: string;
-  getAppSettings(): Promise<AppSettings | null | undefined>;
-  saveAppSettings(patch: AppSettings): Promise<AppSettings | null | undefined>;
-  getGraphicsSettings?(): Promise<GraphicsSettings>;
-  saveGraphicsSettings?(enabled: boolean): Promise<void>;
-  exportAccounts(): Promise<ExportResult | null | undefined>;
-  importAccounts(): Promise<ImportResult | null | undefined>;
-  getRetention(): Promise<unknown>;
-  saveRetention(patch: Record<string, number | boolean>): Promise<unknown>;
-  getRetry(): Promise<unknown>;
-  saveRetry(patch: Record<string, unknown>): Promise<unknown>;
-  getTimeouts(): Promise<unknown>;
-  saveTimeouts(patch: Record<string, number>): Promise<unknown>;
-  getQueue(): Promise<unknown>;
-  saveQueue(patch: Record<string, number>): Promise<unknown>;
-  getImageCompress(): Promise<unknown>;
-  saveImageCompress(patch: Record<string, number | boolean>): Promise<unknown>;
-  getDebug(): Promise<unknown>;
-  saveDebug(enabled: boolean): Promise<unknown>;
-  getSanitize(): Promise<unknown>;
-  saveSanitize(patch: boolean | SanitizePatch): Promise<unknown>;
-  /** 隐私脱敏（上游新功能）：读 / 写 / 试运行 */
-  getPrivacy?(): Promise<unknown>;
-  savePrivacy?(payload: Record<string, unknown>): Promise<unknown>;
-  testPrivacy?(payload: {
-    text: string;
-    config?: Record<string, unknown>;
-  }): Promise<unknown>;
+  platform?: string
+  getAppSettings(): Promise<AppSettings | null | undefined>
+  saveAppSettings(patch: AppSettings): Promise<AppSettings | null | undefined>
+  getGraphicsSettings?(): Promise<GraphicsSettings>
+  saveGraphicsSettings?(enabled: boolean): Promise<void>
+  exportAccounts(): Promise<ExportResult | null | undefined>
+  importAccounts(): Promise<ImportResult | null | undefined>
+  getRetention(): Promise<unknown>
+  saveRetention(patch: Record<string, number | boolean>): Promise<unknown>
+  getRetry(): Promise<unknown>
+  saveRetry(patch: Record<string, unknown>): Promise<unknown>
+  getTimeouts(): Promise<unknown>
+  saveTimeouts(patch: Record<string, number>): Promise<unknown>
+  getStreamKeepalive(): Promise<unknown>
+  saveStreamKeepalive(patch: { enabled?: boolean; seconds?: number }): Promise<unknown>
+  getQueue(): Promise<unknown>
+  saveQueue(patch: Record<string, number>): Promise<unknown>
+  getImageCompress(): Promise<unknown>
+  saveImageCompress(patch: Record<string, number | boolean>): Promise<unknown>
+  getUsageSchedule?(): Promise<unknown>
+  saveUsageSchedule?(patch: Record<string, unknown>): Promise<unknown>
+  getDebug(): Promise<unknown>
+  saveDebug(enabled: boolean): Promise<unknown>
+  getSanitize(): Promise<unknown>
+  saveSanitize(patch: boolean | SanitizePatch): Promise<unknown>
+  /** 隐私脱敏：读 / 写 / 试运行 */
+  getPrivacy?(): Promise<unknown>
+  savePrivacy?(payload: Record<string, unknown>): Promise<unknown>
+  testPrivacy?(payload: { text: string; config?: Record<string, unknown> }): Promise<unknown>
   /** 可逆出站脱敏（密钥 / 个人信息 / 自定义词）；GET 与 PUT 同形 */
-  getMasking(): Promise<unknown>;
-  saveMasking(patch: MaskingPatch): Promise<unknown>;
-  getThinkStrip(): Promise<unknown>;
-  saveThinkStrip(enabled: boolean): Promise<unknown>;
-  getProviderOptions(): Promise<unknown>;
-  saveProviderOption(
-    providerId: string,
-    key: string,
-    value: boolean | null,
-  ): Promise<unknown>;
-  getWebToolEmulation?(): Promise<unknown>;
-  saveWebToolEmulation?(enabled: boolean): Promise<unknown>;
-  getDeveloperRoleCompat(): Promise<unknown>;
-  saveDeveloperRoleCompat(enabled: boolean): Promise<unknown>;
-  getReasoningCollapse(): Promise<unknown>;
-  saveReasoningCollapse(enabled: boolean): Promise<unknown>;
-  getClineHeaders(): Promise<unknown>;
-  saveClineHeaders(overrides: Record<string, string>): Promise<unknown>;
-  getCors(): Promise<unknown>;
-  saveCors(enabled: boolean): Promise<unknown>;
-  getPrompt(): Promise<unknown>;
-  savePrompt(payload: PromptPatch): Promise<unknown>;
-  getStorage(): Promise<unknown>;
-  getCaptchaSetting(): Promise<CaptchaSetting | null | undefined>;
-  saveCaptchaSetting(
-    patch: CaptchaPatch,
-  ): Promise<CaptchaSetting | null | undefined>;
+  getMasking(): Promise<unknown>
+  saveMasking(patch: MaskingPatch): Promise<unknown>
+  getThinkStrip(): Promise<unknown>
+  saveThinkStrip(enabled: boolean): Promise<unknown>
+  getProviderOptions(): Promise<unknown>
+  saveProviderOption(providerId: string, key: string, value: boolean | null): Promise<unknown>
+  getWebToolEmulation?(): Promise<unknown>
+  saveWebToolEmulation?(enabled: boolean): Promise<unknown>
+  getDeveloperRoleCompat(): Promise<unknown>
+  saveDeveloperRoleCompat(enabled: boolean): Promise<unknown>
+  getReasoningCollapse(): Promise<unknown>
+  saveReasoningCollapse(enabled: boolean): Promise<unknown>
+  getClineHeaders(): Promise<unknown>
+  saveClineHeaders(overrides: Record<string, string>): Promise<unknown>
+  getCors(): Promise<unknown>
+  saveCors(enabled: boolean): Promise<unknown>
+  getPrompt(): Promise<unknown>
+  savePrompt(payload: PromptPatch): Promise<unknown>
+  getStorage(): Promise<unknown>
+  getCaptchaSetting(): Promise<CaptchaSetting | null | undefined>
+  saveCaptchaSetting(patch: CaptchaPatch): Promise<CaptchaSetting | null | undefined>
   /** 面板账户信息（设置页「账户」分类）；未注册时 registered=false */
   getPanelAccount(): Promise<PanelAccount | null | undefined>;
   /** 改密码：要求旧密码；成功后后端撤销其他会话链，本会话保留 */
@@ -1076,6 +1071,9 @@ export const TIPS = {
   timeouts: t(
     "上游请求四个阶段各自的等待上限（秒，1~3600）：①「连接中超时」= 建立 TCP/TLS 连接或代理隧道的最大等待，默认 30 秒；②「等待响应超时」= 请求发出后等上游响应头的最大时间，默认 300 秒 —— 网关请求上游恒带 stream，响应头在 SSE 建立时就到达，与模型思考多久无关；③「流式响应空闲超时」= 流式响应相邻两块数据之间允许的最大空闲，收到新数据即重新计时，默认 300 秒 —— 上游长时间不吐数据即判定连接僵死并断开；④「非流式响应超时」= 读完整份非流式响应体的总预算（一次性计时、不重置），默认 300 秒。四项都是「等待上限」，只要数据还在来，正常的流式回答就一直往下传。保存后对下一个请求立即生效，不用重启。",
   ),
+  streamKeepalive: t(
+    "在 SSE / WebSocket 长时间没有业务数据时，主动补一帧心跳：SSE 是 `: keepalive` 注释行，WebSocket 是协议层 Ping。两者都不会进入客户端的业务事件，只维持链路有字节流动，避免 Cloudflare 等中间层按空闲超时掐断长连接。默认开启，间隔 15 秒；修改后对下一条新建的流 / 连接生效。",
+  ),
   retry: t(
     "请求转发到上游失败时（服务器瞬时错误、连接失败，以及 WorkBuddy 的 11-128 敏感词拦截），网关会等一段间隔后再发一次。次数分两档，管的是两件事：①「同一账号重试次数」在同一账号上原地重发几次 —— 一般是提示词被上游拦截、或链路瞬时抖动，等一会儿重发往往就好了；②「切换账号重试次数」这份请求最多再换几个账号试 —— 首发的那个账号不算，每换一个扣一次，不分是不是同一家（换到同一家的下一个账号也算一次），换满还失败就把错误返回给客户端。两项都设为 0 表示失败不重试、直接报错。注意账号级限额（429）不占这里的换号次数 —— 那类失败走「冷却该账号并换下一个账号」的降级，与这里的重试是两条路。另有「指定错误码直接换号」名单（默认 402）：命中名单的上游状态码不在同一账号重发，直接按队列换下一个账号继续试（换号也占「切换账号重试次数」），换满仍失败才把错误返回给客户端。",
   ),
@@ -1127,7 +1125,7 @@ export const TIPS = {
   modelsDev: t(
     "models.dev 是一个开源的模型资料库（社区维护），这里用它补齐「上游没告诉我们」的模型能力：上下文窗口、最大输出、工具调用、图片、视频、是否支持思考，以及这个模型认识哪些思考档位。优先级是：你在「模型能力」里手工改的值 > 上游清单自己声明的值 > models.dev 的值 —— 它只填上游没声明的空位，从不推翻上游已声明的。网关随包内嵌了一份快照，所以离线、首次启动、访问不通时也有数据；开启时会按「模型目录刷新」任务的间隔联网更新（同一轮里一并刷新，也可在这里立即刷新）。关闭只停联网刷新，已经拿到的数据继续用。",
   ),
-} as const;
+} as const
 
 /** 面板底注（`.hint.retention-note`）与各面板内的说明行 */
 export const NOTES = {

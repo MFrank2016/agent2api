@@ -231,7 +231,7 @@ pub(crate) fn queue_for_accounts(state: &ServerState, model: Option<String>, acc
     // 不会因为刷新一次面板就吃掉真实配额；逐家账号上限与转发同一份汇总口径。
     let rpm_blocked = state.upstream().rpm_blocked_accounts(&scoped, now);
     let max_accounts = routing::max_accounts_by_provider(&scoped);
-
+    let rpm_used = state.upstream().rate_limiter().used_snapshot();
     let meta = routing::PlanMeta {
         strategies: &strategies,
         state: &routing_state,
@@ -248,6 +248,7 @@ pub(crate) fn queue_for_accounts(state: &ServerState, model: Option<String>, acc
         rpm_blocked: &rpm_blocked,
         max_accounts: &max_accounts,
         sticky_beats_order: settings.priority.sticky_beats_order(),
+        rpm_used: Some(&rpm_used),
     };
     let plan = routing::plan_route(&scoped, &keys, &counts, &[], now, &meta);
     let entry_json = |entry: &routing::PlanEntry| {

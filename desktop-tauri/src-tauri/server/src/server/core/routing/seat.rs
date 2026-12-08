@@ -227,6 +227,7 @@ mod tests {
                 limiter_blocked: &self.limiter_blocked,
                 rpm_blocked: &self.rpm_blocked,
                 max_accounts: &self.max_accounts,
+                rpm_used: None,
                 sticky_account: self.sticky_account.as_deref(),
                 sticky_beats_order: true,
             }

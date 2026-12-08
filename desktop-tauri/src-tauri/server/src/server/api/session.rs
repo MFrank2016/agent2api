@@ -109,7 +109,9 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
         // 同一份合并结果：界面上的模型清单必须等于客户端能拿到的清单，否则用户会照着一个
         // 路由不到的模型名去调（改造前这里只读 workbuddy 单家，另三家在界面上不可见）。
         // 每条另带 provider / providerLabel，供网关页按家分组。
-        "models": crate::server::core::providers::catalog::session_models(state.store()),
+        "models": crate::server::core::blocking::in_place(|| {
+            crate::server::core::providers::catalog::session_models(state.store())
+        }),
         // 启动期的历史统计整理是否还在后台跑（模型维度回填 / 来源维度回填 /
         // 保留期裁剪）。界面可据此显示一条轻提示；它不影响账号与转发。
         "maintenance": { "running": state.startup_maintenance_running() },
@@ -949,7 +951,7 @@ pub async fn login_callback(State(state): State<ServerState>, body: Bytes) -> Re
         return management_error(400, "缺少 callbackUrl（登录回调地址）");
     }
     if state.login().tasks().get(&task_state).is_some_and(|task| task.snapshot().managed) {
-        return management_error(400, "托管登录请在当前步骤提交完整回调，不接受旧回调入口");
+        return management_error(400, "托管登录请在当前步骤提交完整回调（接口调用请使用 POST /api/session/login/interaction），不接受旧回调入口");
     }
     if state.login().tasks().get(&task_state).is_some_and(|task| task.snapshot().sms) {
         return management_error(400, "短信登录请在当前步骤提交验证码，不接受网页回调");
