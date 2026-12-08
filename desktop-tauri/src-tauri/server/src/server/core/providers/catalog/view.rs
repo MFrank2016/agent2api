@@ -107,7 +107,14 @@ pub(super) fn models_response_with_active(
 ///
 /// 插件与本体 runtime ID 同样算可用，不能仅因它们没有旧枚举身份而跳过校验。
 pub fn has_available_providers(store: &AccountStore) -> bool {
-    super::validation_snapshot(store).available
+    // 只回答「有没有可用提供商」：不要经过 `validation_snapshot` —— 它为了给出模型
+    // 清单会逐家展开完整目录、对每个模型跑 meta 与工具广告注入（760 模型量级要数秒），
+    // 而 /health 每个心跳都会问一次。这里只看账号快照里的可用家集合。
+    let accounts = store.routing_snapshot();
+    accounts.available_providers.iter().any(|id| {
+        crate::server::core::providers::is_executable_provider(id)
+            || super::super::executable_provider_ids().iter().any(|known| known == id)
+    })
 }
 
 pub fn advertised_model_ids(store: &AccountStore) -> Vec<String> {
