@@ -338,16 +338,28 @@ impl AccountStore {
         }
         // 逐家派生队首：provider 取值的来源就是账号数据里出现过的家
         // （含手工塞进来的未知 id —— 它们也有自己的队首，不该被静默忽略）
+        // 一次分组求队首：逐家调用 `pick_current_for_provider` 会把全部账号 clone+排序一遍
+        // （23 家 × 330 账号的深拷贝，实测能吃掉数秒 CPU），这里只在遍历中记录每家的最优项。
         let mut current_ids = Map::new();
+        let mut heads: std::collections::HashMap<String, &StoredAccount> = std::collections::HashMap::new();
         for record in &visible {
             let provider = record.provider();
-            if current_ids.contains_key(&provider) {
+            if !record.enabled() || !record.has_credentials() {
                 continue;
             }
-            let head = Self::pick_current_for_provider(&visible, &provider)
-                .map(|record| Value::String(record.id().to_string()))
-                .unwrap_or(Value::Null);
-            current_ids.insert(provider, head);
+            match heads.get(provider.as_str()) {
+                Some(previous) if previous.order_key() <= record.order_key() => {}
+                _ => { heads.insert(provider, record); }
+            }
+        }
+        for (provider, head) in heads {
+            current_ids.insert(provider, Value::String(head.id().to_string()));
+        }
+        for record in &visible {
+            let provider = record.provider();
+            if !current_ids.contains_key(&provider) {
+                current_ids.insert(provider, Value::Null);
+            }
         }
         let global_current = Self::pick_current(&visible)
             .map(|record| Value::String(record.id().to_string()))
