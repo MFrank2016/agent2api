@@ -592,7 +592,15 @@ pub fn spawn_sweeper(store: AccountStore) {
 ///      归零，新配的规则由此进表；10 秒一轮，走 schema v9 的聚合索引。
 ///   ② **Token 自动禁用判定**（`enforce_token_disable`）：disable 档命中
 ///      （当前窗口消耗 ≥ 阈值）就把账号禁用 —— 与余额禁用同一条硬动作语义。
+/// 一轮清扫的重活（全量账号读库 + 逐账号解密、限制器全量 SQL 聚合、Token 事实重算）
+/// 全是同步 CPU 活，单轮实测能到数秒。必须整体放进阻塞池：在 async 任务里直接跑会
+/// 占死 tokio worker，而 `/health` 与账号接口都要等这只 worker，表现为规律性卡顿。
 async fn sweep_due(store: &AccountStore) {
+    let store = store.clone();
+    let _ = crate::server::core::blocking::run(move || sweep_due_blocking(&store)).await;
+}
+
+fn sweep_due_blocking(store: &AccountStore) {
     usage_records::prune_orphans();
     let now = logging::now_ms();
     // 全量账号快照（不看启用 / 可用）：Token 事实表要覆盖所有配了规则的账号，
