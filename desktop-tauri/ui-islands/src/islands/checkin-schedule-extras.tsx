@@ -330,7 +330,7 @@ function TravelPanel({
   return (
     <Card render={<section />} className="panel">
       <CardHeader className="panel-head">
-        <h2>猫猫旅行定时排程</h2>
+        <h2>{t("猫猫旅行定时排程")}</h2>
         {/* 问号提示：宿主有 desktop-tooltip.tsx，`data-tip` 是它的契约 —— 迁到宿主后
             这条提示才真正长得和别的页一样（iframe 里拿不到那个脚本） */}
         <span className="tip-q" data-tip={TRAVEL_TIP} />
@@ -338,13 +338,12 @@ function TravelPanel({
           每天定点巡检 · 一趟推进一步 · 与签到排程互相独立
         </span>
         <Button
-          size="sm"
-          variant="outline"
-          className="ml-auto flex-none"
+          size="xs"
+          variant="ghost"
           disabled={travel.running || isPaused || store.saving}
           onClick={() => void runTravelNow()}
         >
-          {travel.running ? "巡检中…" : "立即巡检全部"}
+          {travel.running ? t("巡检中…") : t("立即巡检全部")}
         </Button>
       </CardHeader>
       <div className="ck-panel-pad">
@@ -356,7 +355,7 @@ function TravelPanel({
           </div>
         ) : null}
         <div className="ck-set-line">
-          <span className="ck-set-k">开关</span>
+          <span className="ck-set-k">{t("开关")}</span>
           <span className="ck-set-v ck-set-row">
             <Switch
               checked={travel.enabled}
@@ -367,13 +366,13 @@ function TravelPanel({
             />
             <span className="ck-sub">
               {travel.enabled
-                ? "开着：按下面的时刻自动巡检"
-                : "关着：不自动巡检（仍可手动巡检）"}
+                ? t("开着：按下面的时刻自动巡检")
+                : t("关着：不自动巡检（仍可手动巡检）")}
             </span>
           </span>
         </div>
         <div className="ck-set-line">
-          <span className="ck-set-k">时刻</span>
+          <span className="ck-set-k">{t("时刻")}</span>
           <span className="ck-set-v ck-set-row">
             <Input
               className="ck-travel-times"
@@ -390,14 +389,16 @@ function TravelPanel({
               disabled={!dirty || store.saving}
               onClick={submit}
             >
-              保存
+              {t("保存")}
             </Button>
           </span>
         </div>
         <div className="ck-note">
           北京时间 · 逗号分隔 · 最多 6 条 · 到点后最多晚 30
           秒执行；错过时点开机后会补跑一轮。
-          {fired.length ? ` 今天已执行：${fired.join(" / ")}` : ""}
+          {fired.length
+            ? ` ${t("今天已执行：{times}", { times: fired.join(" / ") })}`
+            : ""}
         </div>
         {last && (actions.length > 0 || last.error) ? (
           <div className="ck-note">
@@ -405,8 +406,11 @@ function TravelPanel({
               t("巡检失败：{reason}", { reason: last.error })
             ) : (
               <>
-                上一轮（{last.at ? formatTime(last.at) : ""}）：{actions.length}{" "}
-                个动作，+{Number(last.credit) || 0} 积分
+                {t("上一轮（{time}）：{n} 个动作，+{credit} 积分", {
+                  time: last.at ? formatTime(last.at) : "",
+                  n: actions.length,
+                  credit: Number(last.credit) || 0,
+                })}
                 {failed > 0 ? ` · ${t("失败 {n}", { n: failed })}` : ""}
                 {actions
                   .slice(0, 6)
@@ -498,6 +502,32 @@ function LobsteraiKeepalivePanel({
         </div>
       </div>
     </Card>
+  );
+}
+
+export function hasScheduleAside(center: CheckinCenter): boolean {
+  const panels = new Set(center.adminPanels ?? []);
+  return (
+    panels.has("daily_keepalive") ||
+    (panels.has("growth_tasks") && center.travel.engine !== "wasm_tasks")
+  );
+}
+
+export function CheckinScheduleAside({
+  center,
+}: {
+  center: CheckinCenter;
+}): React.ReactElement | null {
+  const panels = new Set(center.adminPanels ?? []);
+  const showKeepalive = panels.has("daily_keepalive");
+  const showTravel =
+    panels.has("growth_tasks") && center.travel.engine !== "wasm_tasks";
+  if (!showKeepalive && !showTravel) return null;
+  return (
+    <aside className="ck-sched-aside-col">
+      {showKeepalive ? <KeepalivePanel center={center} /> : null}
+      {showTravel ? <TravelPanel center={center} /> : null}
+    </aside>
   );
 }
 

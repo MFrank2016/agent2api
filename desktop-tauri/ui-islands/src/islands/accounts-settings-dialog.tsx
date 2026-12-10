@@ -45,7 +45,7 @@ import {
   isOpencodeZenProvider,
   zcodePlanOf,
 } from "./accounts-domain";
-import { PlanChannelField } from "./accounts-zcode-plan";
+import { PlanChannelField, ZcodeCaptchaStatus } from "./accounts-zcode-plan";
 import {
   readUsageChanges,
   UsageSettingsSection,
@@ -95,6 +95,17 @@ import {
   SettingGroup,
   type ProviderSettings,
 } from "./accounts-settings-fields";
+import {
+  extraBodyEqual,
+  formatExtraBodyDraft,
+  headersEqual,
+  headersRecordToRows,
+  normalizeExtraBodyMode,
+  parseExtraBodyDraft,
+  parseHeaderRows,
+  type CustomHeaderRow,
+  type ExtraBodyMode,
+} from "../../../ui-shared/custom-provider-payload";
 
 function readLimitDraft(
   draft: string,
@@ -166,6 +177,12 @@ export function AccountSettingsDialog({
   const [providerBaseUrl, setProviderBaseUrl] = React.useState("");
   /** 客户端形态伪装草稿（'' = 不伪装；'opencode' = 按官方 CLI 形状补齐请求） */
   const [providerEmulation, setProviderEmulation] = React.useState("");
+  const [providerHeaders, setProviderHeaders] = React.useState<
+    CustomHeaderRow[]
+  >([]);
+  const [providerExtraBodyText, setProviderExtraBodyText] = React.useState("");
+  const [providerExtraBodyMode, setProviderExtraBodyMode] =
+    React.useState<ExtraBodyMode>("default");
   /** 自定义账号的凭证草稿：新 Key（留空 = 不改，走「清除」按钮）与「无需鉴权」勾选 */
   const [apiKeyDraft, setApiKeyDraft] = React.useState("");
   const [noAuthDraft, setNoAuthDraft] = React.useState(
@@ -305,6 +322,9 @@ export function AccountSettingsDialog({
             ? found.clientEmulation
             : "",
         );
+        setProviderHeaders(headersRecordToRows(found.headers));
+        setProviderExtraBodyText(formatExtraBodyDraft(found.extraBody));
+        setProviderExtraBodyMode(normalizeExtraBodyMode(found.extraBodyMode));
       })
       .catch(() => {
         /* 目录不可用：退化成「不是自定义家」，不注入那一段 */
@@ -378,6 +398,28 @@ export function AccountSettingsDialog({
   const before = initial.current;
   const same = (left: unknown, right: unknown): boolean =>
     JSON.stringify(left) === JSON.stringify(right);
+  const parsedHeaders = React.useMemo(
+    () => parseHeaderRows(providerHeaders, t),
+    [providerHeaders],
+  );
+  const parsedExtraBody = React.useMemo(
+    () => parseExtraBodyDraft(providerExtraBodyText, t),
+    [providerExtraBodyText],
+  );
+  const providerHeadersDirty = Boolean(
+    provider &&
+    ("error" in parsedHeaders ||
+      !headersEqual(provider.headers, parsedHeaders.headers)),
+  );
+  const providerExtraBodyDirty = Boolean(
+    provider &&
+    ("error" in parsedExtraBody ||
+      !extraBodyEqual(provider.extraBody, parsedExtraBody.extraBody)),
+  );
+  const providerExtraBodyModeDirty = Boolean(
+    provider &&
+    providerExtraBodyMode !== normalizeExtraBodyMode(provider.extraBodyMode),
+  );
   const dirtyPanes: Record<PaneId, boolean> = {
     basic:
       enabled !== before.enabled ||
@@ -403,7 +445,10 @@ export function AccountSettingsDialog({
       (providerName.trim() !== (provider.name || "") ||
         providerProtocol !== (provider.protocol || "chat_completions") ||
         providerBaseUrl.trim() !== (provider.baseUrl || "") ||
-        providerEmulation !== (provider.clientEmulation || "")),
+        providerEmulation !== (provider.clientEmulation || "") ||
+        providerHeadersDirty ||
+        providerExtraBodyDirty ||
+        providerExtraBodyModeDirty),
     ),
   };
   const dirtyCount = Object.values(dirtyPanes).filter(Boolean).length;
@@ -657,6 +702,9 @@ export function AccountSettingsDialog({
         protocol: string;
         baseUrl: string;
         clientEmulation: string;
+        headers: Record<string, string>;
+        extraBody: Record<string, unknown>;
+        extraBodyMode: ExtraBodyMode;
       }
     | null {
     if (!provider) return null;
@@ -672,15 +720,21 @@ export function AccountSettingsDialog({
     } catch {
       return { error: t("请填写有效的 HTTP 或 HTTPS 地址") };
     }
+    if ("error" in parsedHeaders) return { error: parsedHeaders.error };
+    if ("error" in parsedExtraBody) return { error: parsedExtraBody.error };
     const beforeEmulation =
       typeof provider.clientEmulation === "string"
         ? provider.clientEmulation
         : "";
+    const beforeMode = normalizeExtraBodyMode(provider.extraBodyMode);
     if (
       provider.name === nextName &&
       provider.protocol === providerProtocol &&
       provider.baseUrl === nextBase &&
-      beforeEmulation === providerEmulation
+      beforeEmulation === providerEmulation &&
+      headersEqual(provider.headers, parsedHeaders.headers) &&
+      extraBodyEqual(provider.extraBody, parsedExtraBody.extraBody) &&
+      beforeMode === providerExtraBodyMode
     )
       return null;
     return {
@@ -689,6 +743,9 @@ export function AccountSettingsDialog({
       protocol: providerProtocol,
       baseUrl: nextBase,
       clientEmulation: providerEmulation,
+      headers: parsedHeaders.headers,
+      extraBody: parsedExtraBody.extraBody,
+      extraBodyMode: providerExtraBodyMode,
     };
   }
 
@@ -938,10 +995,24 @@ export function AccountSettingsDialog({
   }
 
   // 内置账号仅在有余额凭证或套餐通道时显示凭证分区。
+  const verificationProviders =
+    (
+      window as unknown as {
+        wbApp?: {
+          getState?: () => { accountVerificationProviders?: string[] };
+        };
+      }
+    ).wbApp?.getState?.()?.accountVerificationProviders ?? [];
+  const supportsAccountVerification = verificationProviders.includes(
+    providerOf(target),
+  );
   const concDefault =
     Number(providerFeatures(providerOf(target)).concurrencyDefault) || 0;
   const hasCredentialPane =
-    isCatpaw || isCustomAccount || supportsPlanChannel(target);
+    isCatpaw ||
+    isCustomAccount ||
+    supportsPlanChannel(target) ||
+    supportsAccountVerification;
   const accountPanes: PaneId[] = [
     "basic",
     ...(hasCredentialPane ? ["credential" as const] : []),
@@ -1383,6 +1454,14 @@ export function AccountSettingsDialog({
                           />
                         </SettingGroup>
                       ) : null}
+                      {supportsAccountVerification ? (
+                        <SettingGroup title={t("人机验证令牌池")}>
+                          <ZcodeCaptchaStatus
+                            accountId={target.id}
+                            disabled={interactionBusy}
+                          />
+                        </SettingGroup>
+                      ) : null}
                       {provider ? (
                         <div className="acct-dlg-related">
                           <AccountSettingsIcon name="agent" size={18} />
@@ -1503,10 +1582,16 @@ export function AccountSettingsDialog({
                       baseUrl={providerBaseUrl}
                       accountBaseUrl={target.baseUrl || ""}
                       emulation={providerEmulation}
+                      headers={providerHeaders}
+                      extraBodyText={providerExtraBodyText}
+                      extraBodyMode={providerExtraBodyMode}
                       onName={setProviderName}
                       onProtocol={setProviderProtocol}
                       onBaseUrl={setProviderBaseUrl}
                       onEmulation={setProviderEmulation}
+                      onHeaders={setProviderHeaders}
+                      onExtraBodyText={setProviderExtraBodyText}
+                      onExtraBodyMode={setProviderExtraBodyMode}
                       onClearAccountBaseUrl={() => void clearAccountBaseUrl()}
                       disabled={interactionBusy}
                       onRemove={() => void removeProvider()}

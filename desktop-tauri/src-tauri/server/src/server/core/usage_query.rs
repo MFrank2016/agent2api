@@ -248,27 +248,33 @@ async fn query_usage_inner(
             if !diagnostics::retry_fits(std::time::Duration::ZERO) {
                 return Err(UsageFailure::Request(error.message, error.code, error.status_code));
             }
-            if let Err(refresh_error) = adapter.refresh_access_token(store, id).await {
-                // 刷新失败时**原始错误不能丢**：401 的两种含义（token 临期 /
-                // 登录态已被上游作废）在界面上是两件不同的事，只留刷新接口那句
-                // 上游术语（小浣熊是 `authorization_verify_error`）用户既看不懂、
-                // 也不知道该做什么。两句都给出，并明确「重新登录」这条出路
-                // ——这里能走到刷新，说明这家有续期能力，凭证失效的解法就是换一份。
-                if recovery::requires_action(refresh_error.code.as_deref()) {
-                    return Err(UsageFailure::Request(refresh_error.message, refresh_error.code, refresh_error.status_code));
+            let refresh_before = store.credential_stamp(id);
+            match adapter.refresh_access_token(store, id).await {
+                Ok(_) => crate::server::core::credential_maintenance::note_refresh_success(store, id),
+                Err(refresh_error) => {
+                    crate::server::core::credential_maintenance::note_refresh_failure(
+                        store,
+                        id,
+                        refresh_before,
+                        &refresh_error,
+                    );
+                    // 刷新失败时**原始错误不能丢**：401 的两种含义（token 临期 /
+                    // 登录态已被上游作废）在界面上是两件不同的事，只留刷新接口那句
+                    // 上游术语（小浣熊是 `authorization_verify_error`）用户既看不懂、
+                    // 也不知道该做什么。两句都给出，并明确「重新登录」这条出路
+                    // ——这里能走到刷新，说明这家有续期能力，凭证失效的解法就是换一份。
+                    if recovery::requires_action(refresh_error.code.as_deref()) {
+                        return Err(UsageFailure::Request(refresh_error.message, refresh_error.code, refresh_error.status_code));
+                    }
+                    return Err(UsageFailure::Request(
+                        format!(
+                            "{}；自动续期也失败：{}（登录态可能已被上游作废，请重新登录或重新导入该账号的凭证）",
+                            error.message, refresh_error.message
+                        ),
+                        refresh_error.code.or(error.code),
+                        refresh_error.status_code,
+                    ));
                 }
-                return Err(UsageFailure::Request(
-                    format!(
-                        "{}；自动续期也失败：{}（登录态可能已被上游作废，请重新登录或重新导入该账号的凭证）",
-                        error.message, refresh_error.message
-                    ),
-                    // 专用 code：自动查询据此退避，不再每分钟重试同一个死凭证
-                    // （见 `failure_backoff`）。原始 code 为空时也用这个标记 ——
-                    // 它描述的是「刷新也救不回来」这个结论，与上游返回的哪个
-                    // 业务码无关。
-                    Some(USAGE_CREDENTIAL_DEAD_CODE.to_string()),
-                    refresh_error.status_code,
-                ));
             }
             adapter
                 .query_usage(store, id)
@@ -551,22 +557,6 @@ fn enforce_token_disable(store: &AccountStore, accounts: &[Value], now: i64) {
 /// 记录表的小查询里）。
 pub const SWEEP_TICK_MS: u64 = 10_000;
 
-/// 自动查询在**凭据已失效**时的专用标记（写进记录表的 `code`）。
-pub const USAGE_CREDENTIAL_DEAD_CODE: &str = "usage_credential_dead";
-
-/// 自动查询在凭据已失效时的额外退避（毫秒）。
-pub const USAGE_CREDENTIAL_DEAD_BACKOFF_MS: i64 = 60 * 60 * 1000;
-
-/// 记录里的 `code` 为 [`USAGE_CREDENTIAL_DEAD_CODE`] 时返回退避（1 小时）；
-/// 其余情况返回 0（不改变「临时失败不退避」的既有语义）。
-fn failure_backoff(record: &usage_records::UsageRecord) -> i64 {
-    if record.code.as_deref() == Some(USAGE_CREDENTIAL_DEAD_CODE) {
-        USAGE_CREDENTIAL_DEAD_BACKOFF_MS
-    } else {
-        0
-    }
-}
-
 /// 起动每账号自动查询的心跳循环（`ServerState::bootstrap` 调一次，进程内
 /// 只有这一个循环）。循环体：扫到期账号 → 占位 → 并发查询 → 落记录 → 钩子。
 pub fn spawn_sweeper(store: AccountStore) {
@@ -632,8 +622,8 @@ fn sweep_due_blocking(store: &AccountStore) {
         if recovery::waiting_for_change(store, id) { return None; }
         let record = records.get(id);
         let last_attempt_at = record.map(|record| record.last_attempt_at).unwrap_or(0);
-        // 到期 = 上次尝试 + 间隔；「凭据已失效」按 1 小时退避（见 `failure_backoff`）。
-        let due_at = last_attempt_at + interval * 1000 + record.map(failure_backoff).unwrap_or(0);
+        // 到期 = 上次尝试 + 间隔。凭据失效由 `needsRelogin` 挡住，不再需要单独的 code 退避。
+        let due_at = last_attempt_at + interval * 1000;
         (due_at <= now).then_some((account, interval, last_attempt_at))
     })
     .collect();

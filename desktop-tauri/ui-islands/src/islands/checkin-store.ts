@@ -215,6 +215,7 @@ type CheckinRunResult = CheckinResultRow & {
 
 type SharedWindow = {
   workbuddyDesktop?: CheckinBridge;
+  wbZcodeClaimVerification?: { watch?: (accountId?: string) => () => void };
   wbApp?: {
     /** 切页 / 刷新时由壳调用；本页只在自己可见时轮询 */
     readonly currentPage?: string;
@@ -567,6 +568,9 @@ function onboardingIds(candidates: string[] | null): string[] {
 export async function runAllCheckin(accountId?: string): Promise<void> {
   if (store.runningAll) return;
   patch({ runningAll: true });
+  const stopWatch = (
+    window as unknown as SharedWindow
+  ).wbZcodeClaimVerification?.watch?.(accountId);
   let signed = false;
   try {
     const result = await bridge().checkinAllAccounts?.(accountId);
@@ -575,6 +579,7 @@ export async function runAllCheckin(accountId?: string): Promise<void> {
   } catch (error) {
     toast(`签到失败：${errorMessage(error)}`, "err");
   } finally {
+    stopWatch?.();
     patch({ runningAll: false, recordsStale: true });
     await loadCenter(true);
   }
@@ -599,6 +604,12 @@ export async function signSingle(
   const next = new Set(store.signing);
   next.add(key);
   patch({ signing: next });
+  const stopWatch =
+    mode === "checkin"
+      ? (window as unknown as SharedWindow).wbZcodeClaimVerification?.watch?.(
+          accountId,
+        )
+      : undefined;
   let result: CheckinRunResult | null | undefined;
   try {
     result =
@@ -609,6 +620,7 @@ export async function signSingle(
   } catch (error) {
     if (!silent) toast(`签到失败：${errorMessage(error)}`, "err");
   } finally {
+    stopWatch?.();
     const after = new Set(store.signing);
     after.delete(key);
     patch({ signing: after, recordsStale: true });
@@ -800,12 +812,16 @@ export async function removeScheduleEntry(id: string): Promise<void> {
 export async function runScheduleEntry(id: string): Promise<void> {
   if (store.runningScheduleId) return;
   patch({ runningScheduleId: id });
+  const stopWatch = (
+    window as unknown as SharedWindow
+  ).wbZcodeClaimVerification?.watch?.();
   try {
     const result = await bridge().runCheckinSchedule?.(id);
     reportRunResult(result);
   } catch (error) {
     toast(`执行失败：${errorMessage(error)}`, "err");
   } finally {
+    stopWatch?.();
     patch({ runningScheduleId: null, recordsStale: true });
     await loadCenter(true);
   }
