@@ -171,14 +171,12 @@ impl AccountStore {
             .get("proxy")
             .map(|value| {
                 crate::server::core::proxies::normalize_account_proxy(value)
-                    .map(|config| {
-                        config.unwrap_or_else(|| serde_json::json!({ "source": "direct" }))
-                    })
                     .map_err(|error| AccountStoreError::new(error.message, error.status_code))
             })
             .transpose()?;
         if proxy
             .as_ref()
+            .and_then(Option::as_ref)
             .is_some_and(crate::server::core::proxies::is_rotate_config)
             && !custom_providers::is_opencode_zen_account(provider_id, base_url_override.as_deref())
         {
@@ -269,7 +267,14 @@ impl AccountStore {
         mark_name_custom(&mut fields, explicit, existing.as_ref());
         fields.insert("apiKey".to_string(), Value::String(api_key.clone()));
         if let Some(proxy) = proxy {
-            fields.insert("proxy".to_string(), proxy);
+            match proxy {
+                Some(config) => {
+                    fields.insert("proxy".to_string(), config);
+                }
+                None => {
+                    fields.remove("proxy");
+                }
+            }
         }
         // 「无需鉴权」标记：真时才落键，假时**摘掉**键 —— 与模型条目的
         // capabilities 同一取向（「空表不落键」），老记录读回再写不会凭空多出
@@ -1002,6 +1007,8 @@ pub struct CustomCredential {
     pub egress: AccountEgress,
     /// 出网代理（None = 直连或轮询档；异常原因单独保留）。
     pub proxy: Option<ResolvedProxy>,
+    /// 是否显式声明直连（绕过系统代理）。
+    pub proxy_direct: bool,
     pub proxy_error: Option<String>,
     /// 账号级自定义 User-Agent（空串 = 未设置，用默认头；见 `forward` 的覆盖点）
     pub user_agent: String,
@@ -1010,6 +1017,7 @@ pub struct CustomCredential {
 /// 一条记录 → 凭证快照（两个入口共用一份取数口径，不会各漂一份）
 fn credential_of_record(record: &StoredAccount) -> CustomCredential {
     let fields = record.fields();
+    let proxy_direct = crate::server::core::proxies::is_direct_config(Some(&record.proxy()));
     let (egress, proxy_error) = match resolve_account_egress(Some(&record.proxy())) {
         crate::server::core::proxies::EgressResolution::Resolved(egress) => (egress, None),
         // 解析失败：出口坏了必须明确失败，不能悄悄改走直连（与出网层同一口径）
@@ -1035,6 +1043,7 @@ fn credential_of_record(record: &StoredAccount) -> CustomCredential {
             .filter(|text| !text.is_empty()),
         egress,
         proxy,
+        proxy_direct,
         proxy_error,
         user_agent: crate::server::core::user_agent::override_value(
             &record.provider(),

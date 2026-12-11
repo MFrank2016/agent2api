@@ -65,6 +65,8 @@ pub struct ErrorRule {
     pub id: String,
     pub name: String,
     pub kind: ErrorKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_kinds: Vec<ErrorKind>,
     #[serde(default)]
     pub statuses: Vec<u16>,
     #[serde(default)]
@@ -76,12 +78,22 @@ pub struct ErrorRule {
     #[serde(default = "enabled")]
     pub enabled: bool,
     pub action: ErrorAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resends: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval_seconds: Option<u64>,
     pub cooldown: CooldownMode,
     pub fallback_seconds: u64,
     #[serde(default)]
     pub exponential: bool,
     pub fallback_cap_seconds: u64,
     pub scope: CooldownScope,
+}
+
+impl ErrorRule {
+    pub fn matches_kind(&self, kind: ErrorKind) -> bool {
+        self.kind == kind || self.extra_kinds.contains(&kind)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,12 +190,15 @@ pub fn v1_default_rules() -> Vec<ErrorRule> {
         id: kind.id().into(),
         name: name.into(),
         kind,
+        extra_kinds: Vec::new(),
         statuses: statuses.to_vec(),
         code: String::new(),
         provider: "*".into(),
         model: String::new(),
         enabled: true,
         action,
+        resends: Option::None,
+        interval_seconds: Option::None,
         cooldown,
         fallback_seconds,
         exponential,
@@ -289,12 +304,15 @@ pub fn v2_default_balance_rule() -> ErrorRule {
         id: ErrorKind::Balance.id().into(),
         name: "余额不足".into(),
         kind: ErrorKind::Balance,
+        extra_kinds: Vec::new(),
         statuses: vec![402],
         code: String::new(),
         provider: "*".into(),
         model: String::new(),
         enabled: true,
         action: ErrorAction::SwitchAccount,
+        resends: Option::None,
+        interval_seconds: Option::None,
         cooldown: CooldownMode::Upstream,
         fallback_seconds: 600,
         exponential: false,
@@ -319,12 +337,15 @@ pub fn default_rules() -> Vec<ErrorRule> {
         id: kind.id().into(),
         name: name.into(),
         kind,
+        extra_kinds: Vec::new(),
         statuses: statuses.to_vec(),
         code: String::new(),
         provider: "*".into(),
         model: String::new(),
         enabled: true,
         action,
+        resends: Option::None,
+        interval_seconds: Option::None,
         cooldown,
         fallback_seconds,
         exponential,
@@ -502,11 +523,34 @@ impl ErrorSettings {
                     || !kinds.insert(rule.kind.id())
                     || rule.provider != "*"
                     || !rule.model.is_empty()
-                    || !rule.code.is_empty())
+                    || !rule.code.is_empty()
+                    || !rule.extra_kinds.is_empty()
+                    || rule.resends.is_some()
+                    || rule.interval_seconds.is_some())
             {
                 return Err(
-                    "全局规则按错误类型唯一，提供商、模型和业务码条件请使用例外规则".into(),
+                    "全局规则按错误类型唯一，提供商、模型、业务码与单独重发条件请使用例外规则"
+                        .into(),
                 );
+            }
+            if rule.extra_kinds.len() > 4 {
+                return Err("附加错误类型最多 4 项".into());
+            }
+            let mut seen_extra = std::collections::HashSet::new();
+            for extra in &rule.extra_kinds {
+                if *extra == rule.kind || !seen_extra.insert(extra.id()) {
+                    return Err("附加错误类型不能重复或与主错误类型相同".into());
+                }
+            }
+            if let Some(resends) = rule.resends {
+                if !(0..=10).contains(&resends) {
+                    return Err("规则单独重发次数必须是 0–10 的整数".into());
+                }
+            }
+            if let Some(interval) = rule.interval_seconds {
+                if !(0..=300).contains(&interval) {
+                    return Err("规则单独重发间隔必须是 0–300 的整数".into());
+                }
             }
             if rule.statuses.len() > 50
                 || rule
@@ -558,14 +602,15 @@ impl ErrorSettings {
         model: &str,
     ) -> (&'a ErrorRule, RuleSource) {
         if let Some(rule) = self.overrides.iter().find(|rule| {
-            rule.kind == kind && matches_condition(rule, status, codes, provider, model)
+            rule.matches_kind(kind) && matches_condition(rule, status, codes, provider, model)
         }) {
             return (rule, RuleSource::Override);
         }
         let mut best: Option<(&PluginErrorRule, (bool, bool, bool))> = None;
         for item in plugin_rules {
             let rule = &item.rule;
-            if rule.kind != kind || !matches_condition(rule, status, codes, provider, model) {
+            if !rule.matches_kind(kind) || !matches_condition(rule, status, codes, provider, model)
+            {
                 continue;
             }
             if self.overrides.iter().any(|over| {
@@ -589,7 +634,7 @@ impl ErrorSettings {
         let global = self
             .rules
             .iter()
-            .find(|rule| rule.enabled && rule.kind == kind)
+            .find(|rule| rule.enabled && rule.matches_kind(kind))
             .or_else(|| {
                 self.rules
                     .iter()

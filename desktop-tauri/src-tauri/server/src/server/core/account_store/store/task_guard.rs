@@ -1,10 +1,17 @@
 //! 最终账号读取只做一次账号try锁，再做一次Db try事务；不经过普通快照缓存。
 
-use std::{any::Any, panic::{catch_unwind, AssertUnwindSafe}, sync::TryLockError};
+use std::{
+    any::Any,
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::TryLockError,
+};
 
-use super::super::{plugin_accounts::{task_projection, TaskAccountProjection, TaskProjectionError}, sql};
-use super::AccountStore;
 use super::super::credential_version::{Error as RowReadError, RowFinalError, RowFinalRead};
+use super::super::{
+    plugin_accounts::{task_projection, TaskAccountProjection, TaskProjectionError},
+    sql,
+};
+use super::AccountStore;
 use crate::server::db::TaskTransaction;
 
 pub(crate) enum TaskStoreError {
@@ -17,7 +24,9 @@ pub(crate) enum TaskStoreError {
 
 impl AccountStore {
     pub(in crate::server::core::account_store) fn bound_credential_transaction(
-        &self, source: &crate::server::db::CredentialSource, commit: &mut Option<bool>,
+        &self,
+        source: &crate::server::db::CredentialSource,
+        commit: &mut Option<bool>,
         action: &mut impl FnMut(&rusqlite::Connection) -> bool,
     ) -> Result<crate::server::db::CodeArtsTransaction<(), ()>, ()> {
         let _account = self.inner.lock.try_lock().map_err(|_| ())?;
@@ -38,7 +47,11 @@ impl AccountStore {
                 Err(TryLockError::WouldBlock) => return Err(RowFinalError::AccountBusy),
                 Err(TryLockError::Poisoned(_)) => return Err(RowFinalError::AccountPoisoned),
             };
-            let db = store.inner.db.as_ref().ok_or(RowFinalError::StoreUnavailable)?;
+            let db = store
+                .inner
+                .db
+                .as_ref()
+                .ok_or(RowFinalError::StoreUnavailable)?;
             Ok(db.try_task_transaction_from(source, |conn| {
                 // 先把动作异常载荷移到外层槽；后续Db收尾再次unwind也不能在锁内析构它。
                 match catch_unwind(AssertUnwindSafe(|| {
@@ -50,7 +63,9 @@ impl AccountStore {
                     Ok(result) => result,
                     Err(payload) => {
                         *deferred_unwind = Some(payload);
-                        Err(RowReadError::Storage(super::super::credential_version::StorageFailure::Unavailable))
+                        Err(RowReadError::Storage(
+                            super::super::credential_version::StorageFailure::Unavailable,
+                        ))
                     }
                 }
             }))
@@ -75,7 +90,9 @@ impl AccountStore {
             let projection = task_projection(&record, id).map_err(TaskStoreError::Projection)?;
             // 原始记录释放在消费之前；之后只借用有界最小投影，不保留凭据对象。
             drop(record);
-            if conn.is_autocommit() { return Err(TaskStoreError::Unavailable); }
+            if conn.is_autocommit() {
+                return Err(TaskStoreError::Unavailable);
+            }
             Ok(action(projection))
         }))
     }

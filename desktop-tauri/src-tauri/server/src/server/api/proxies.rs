@@ -34,7 +34,7 @@ pub async fn list_proxies(state: &ServerState) -> Response {
         json!({
             "accounts": accounts,
             "clash": crate::server::core::proxies::clash_proxy_options(),
-            "note": "支持手动 HTTP / SOCKS5 地址与 EasyClash 端点；未配置代理时直连",
+            "note": "支持手动 HTTP / SOCKS5 地址与 EasyClash 端点；未配置代理时默认跟随系统代理",
         })
     }).await {
         Ok(data) => ok_json(data),
@@ -58,6 +58,7 @@ pub async fn test_proxy(state: &ServerState, body: &Bytes) -> Response {
         Err(_) => return management_error(400, "请求内容不是有效 JSON"),
     };
     let mut proxy: Option<crate::server::core::proxies::ResolvedProxy> = None;
+    let mut system_proxy = true;
     if let Some(id) = payload.get("id").and_then(Value::as_str).filter(|value| !value.is_empty()) {
         let Some(_) = state.store().get_credentials_by_id(id) else {
             return management_error(404, "账号不存在");
@@ -65,6 +66,7 @@ pub async fn test_proxy(state: &ServerState, body: &Bytes) -> Response {
         // 账号记录里存的是**原始**配置：按 egress 语义自己解析，
         // 这样 `pool-rotate` 也能测（首选成员），而不是报「不支持的代理来源」。
         let raw = state.store().proxy_config_by_id(id);
+        system_proxy = crate::server::core::proxies::is_system_proxy_config(raw.as_ref());
         match test_egress_primary(raw.as_ref()) {
             Ok(Some(resolved)) => proxy = Some(resolved),
             Ok(None) => {}
@@ -75,19 +77,29 @@ pub async fn test_proxy(state: &ServerState, body: &Bytes) -> Response {
             Ok(value) => value,
             Err(error) => return proxy_error(error),
         };
+        system_proxy = config.is_none();
         match test_egress_primary(config.as_ref()) {
             Ok(Some(resolved)) => proxy = Some(resolved),
             Ok(None) => {}
             Err(message) => return management_error(400, message),
         }
     }
-    let result = egress::test_proxy(proxy.as_ref()).await;
-    logging::log_with_level("[Accounts]", &format!("代理测试{}: {}",
-        proxy.as_ref().map(|proxy| format!("（{}）", proxy.label)).unwrap_or_else(|| "（直连）".to_string()),
+    let result = egress::test_proxy_with_policy(proxy.as_ref(), system_proxy).await;
+    let label = proxy
+        .as_ref()
+        .map(|proxy| format!("（{}）", proxy.label))
+        .unwrap_or_else(|| if system_proxy { "（系统代理）".to_string() } else { "（直连）".to_string() });
+    logging::log_with_level("[Accounts]", &format!("代理测试{label}: {}",
         if result.success { format!("✅ 出口 IP {}", result.ip) } else { format!("❌ {}", result.error.clone().unwrap_or_default()) },
     ), if result.success { "info" } else { "error" });
     let mut data = result.to_json();
-    data["proxy"] = egress::describe_public(proxy.as_ref());
+    data["proxy"] = if proxy.is_some() {
+        egress::describe_public(proxy.as_ref())
+    } else if system_proxy {
+        json!({ "source": "system", "label": "系统代理" })
+    } else {
+        json!({ "source": "direct", "label": "直连" })
+    };
     ok_json(data)
 }
 

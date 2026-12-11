@@ -59,6 +59,7 @@ function testFailure(
 
 export type ProxyPayload =
   | null
+  | { source: "direct" }
   | { source: "pool"; proxyId: string }
   | { source: "rotate"; all: boolean; proxyIds?: string[] }
   | { source: "clash"; listenerUid: string }
@@ -82,7 +83,14 @@ export type ProxyPayload =
 
 export type ProxyDraft = {
   mode:
-    "none" | "pool" | "rotate" | "clash" | "custom" | "pool-rotate" | "retired";
+    | "system"
+    | "direct"
+    | "pool"
+    | "rotate"
+    | "clash"
+    | "custom"
+    | "pool-rotate"
+    | "retired";
   listenerUid: string;
   /** 池条目 id（mode === 'pool'） */
   proxyId: string;
@@ -121,19 +129,21 @@ export function draftOfProxy(proxy: AccountRecord["proxy"]): ProxyDraft {
     : [];
   return {
     mode:
-      source === "pool"
-        ? "pool"
-        : rotate
-          ? "rotate"
-          : source === "clash"
-            ? "clash"
-            : source === "custom"
-              ? "custom"
-              : source === "pool-rotate"
-                ? "pool-rotate"
-                : source === "subscription"
-                  ? "retired"
-                  : "none",
+      source === "direct"
+        ? "direct"
+        : source === "pool"
+          ? "pool"
+          : rotate
+            ? "rotate"
+            : source === "clash"
+              ? "clash"
+              : source === "custom"
+                ? "custom"
+                : source === "pool-rotate"
+                  ? "pool-rotate"
+                  : source === "subscription"
+                    ? "retired"
+                    : "system",
     listenerUid: source === "clash" ? String(config?.listenerUid || "") : "",
     proxyId: source === "pool" ? String(config?.proxyId || "") : "",
     // `all` 缺键按「全部」读（后端同一个口径：那是这一档的默认语义）
@@ -164,10 +174,11 @@ export function draftOfProxy(proxy: AccountRecord["proxy"]): ProxyDraft {
 
 /** 草稿 → 接口 payload；非法输入抛出「面向用户」的错误（消息直接进 toast / 弹窗状态行） */
 export function readProxyDraft(draft: ProxyDraft): ProxyPayload {
-  if (draft.mode === "none") return null;
+  if (draft.mode === "system") return null;
+  if (draft.mode === "direct") return { source: "direct" };
   if (draft.mode === "retired")
     throw new Error(
-      t("原代理来源已下线，请选择已保存的代理、自定义地址或直连"),
+      t("原代理来源已下线，请选择系统代理、直连、已保存的代理或自定义地址"),
     );
   if (draft.mode === "clash") {
     if (!draft.listenerUid) throw new Error(t("请先选择 EasyClash 出口"));
@@ -321,7 +332,9 @@ export function ProxyForm({
    */
   function rotateCandidateIds(): string[] {
     if (draft.rotateAll) {
-      return (pool ?? []).filter(item => item.enabled !== false && !item.resolveError).map(item => item.id)
+      return (pool ?? [])
+        .filter((item) => item.enabled !== false && !item.resolveError)
+        .map((item) => item.id);
     }
     return [...draft.rotateIds];
   }
@@ -495,7 +508,9 @@ export function ProxyForm({
     <div className="acct-proxy-form flex flex-col">
       {draft.mode === "retired" ? (
         <p className="mb-3 text-xs text-destructive">
-          {t("原代理来源已下线，请选择已保存的代理、自定义地址或直连")}
+          {t(
+            "原代理来源已下线，请选择系统代理、直连、已保存的代理或自定义地址",
+          )}
         </p>
       ) : null}
       {/* 出网方式：档位一行（组件库分段控件，与添加账号弹窗同档尺寸）。 */}
@@ -505,7 +520,8 @@ export function ProxyForm({
         value={draft.mode}
         onValueChange={(value) => set({ mode: value })}
         options={[
-          { value: "none", label: t("无代理（直连）") },
+          { value: "system", label: t("系统代理") },
+          { value: "direct", label: t("直连") },
           { value: "pool", label: t("已保存的代理") },
           // 本仓新增：轮询组（多出口），后端 core::proxies 支持
           { value: "pool-rotate", label: t("轮询组（多出口）") },
@@ -529,7 +545,7 @@ export function ProxyForm({
         ]}
       />
 
-      {allowSystemImport ? (
+      {allowSystemImport && draft.mode === "custom" ? (
         <div className="mt-3 flex flex-col items-start gap-1.5">
           <Button
             variant="outline"

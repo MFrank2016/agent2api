@@ -208,6 +208,7 @@ pub(crate) async fn forward(
     operation: ImageOperation,
     route_model: Option<&str>,
     proxy: Option<ResolvedProxy>,
+    system_proxy_when_unset: bool,
     telemetry: &Arc<RequestTelemetry>,
 ) -> Result<ForwardOutcome, GatewayError> {
     let provider = custom_providers::get(provider_id).ok_or_else(|| {
@@ -316,17 +317,18 @@ pub(crate) async fn forward(
             } else {
                 &wire_model
             },
-            describe_proxy(proxy.as_ref()),
+            describe_proxy(proxy.as_ref(), system_proxy_when_unset),
         ),
     );
 
+    let system_proxy = proxy.is_none() && system_proxy_when_unset;
     let egress = proxy.map_or(AccountEgress::Direct, AccountEgress::Single);
     let transport = TransportRequest {
         url,
         headers,
         payload,
         egress,
-        system_proxy_when_unset: false,
+        system_proxy_when_unset: system_proxy,
         mask_session: None,
     };
     let send = send_chat_request(&transport);

@@ -84,7 +84,7 @@ pub(super) async fn execute_single_target_for_parallel(
     }
 
     let direct = match ctx.proxy_override {
-        Some(proxy) => proxy.is_none(),
+        Some(override_proxy) => override_proxy.is_direct(),
         None => {
             target
                 .account
@@ -419,8 +419,14 @@ pub(super) async fn execute_single_target_for_parallel(
             headers: plan.headers,
             payload,
             egress: target.egress.clone(),
-            system_proxy_when_unset: ctx.proxy_override.is_none()
-                && adapter.system_proxy_when_unset(),
+            system_proxy_when_unset: match ctx.proxy_override {
+                Some(override_proxy) => override_proxy.is_system_proxy(),
+                None => {
+                    target.egress.primary().is_none()
+                        && !direct
+                        && adapter.system_proxy_when_unset()
+                }
+            },
             mask_session: None,
         };
         budget.model = wire_model.clone();

@@ -784,6 +784,7 @@ pub struct CredentialsById {
     pub enabled: bool,
     pub proxy: Value,
     pub proxy_error: Option<String>,
+    pub proxy_direct: bool,
 }
 
 /// `getSessionById` 的返回形态（会话 + 该账号解析出的出口）
@@ -797,6 +798,7 @@ pub struct SessionById {
     /// Rotate 为轮询计划。转发层按它选出口。
     pub egress: Value,
     pub proxy_error: Option<String>,
+    pub proxy_direct: bool,
 }
 
 #[cfg(test)]

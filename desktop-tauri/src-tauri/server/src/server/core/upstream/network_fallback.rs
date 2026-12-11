@@ -182,11 +182,11 @@ impl Fallback {
         let Some(policy) = &self.policy else {
             return false;
         };
-        // 指定 HTTP/SOCKS 代理的 DNS 由代理负责，不能绕过它去直连解析或连接。
-        // 指定了代理的 DNS 由代理负责，不能绕过它去直连解析或连接。
+        // 指定 HTTP/SOCKS 代理或生效中的系统代理的 DNS 由代理负责，不能绕过它去直连解析或连接。
         if !self.available()
             || !matches!(self.current.egress, crate::server::core::proxies::AccountEgress::Direct)
-            || self.current.system_proxy_when_unset
+            || (self.current.system_proxy_when_unset
+                && crate::server::core::proxies::system::intercepts(&self.current.url))
         {
             return false;
         }
