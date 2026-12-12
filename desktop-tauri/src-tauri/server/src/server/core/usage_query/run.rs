@@ -104,8 +104,8 @@ async fn wait_for_slot(store: &AccountStore, task: &Arc<jobs::Job>, provider: &s
 }
 
 fn commit(store: &AccountStore, job: &Arc<jobs::Job>, mut row: Value) {
-    let guard = store.guard();
     let config_guard = config::lock();
+    let guard = store.guard();
     let Some(mut record) = store.record_by_id(&guard, &job.id) else {
         jobs::invalidate_account(&job.id);
         return;

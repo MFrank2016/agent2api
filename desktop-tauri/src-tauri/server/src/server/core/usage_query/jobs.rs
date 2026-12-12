@@ -70,8 +70,8 @@ impl Job {
 }
 
 pub(super) fn begin(store: &AccountStore, id: &str, replace: bool, manual: bool) -> Option<(Arc<Job>, bool)> {
-    let guard = store.guard();
     let _config_guard = config::lock();
+    let guard = store.guard();
     let record = store.record_by_id(&guard, id)?;
     let config = config::of(&record);
     let account = store.public_account(&record);
@@ -145,8 +145,8 @@ pub fn invalidate_account(id: &str) {
 }
 
 pub(super) fn reconcile_one(store: &AccountStore, job: &Arc<Job>) {
-    let guard = store.guard();
     let _config_guard = config::lock();
+    let guard = store.guard();
     let current = store.record_by_id(&guard, &job.id).map(|record| config::of(&record));
     if current.as_ref() != Some(&job.config) {
         let registry = lock();
