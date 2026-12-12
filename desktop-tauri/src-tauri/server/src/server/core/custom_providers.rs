@@ -86,6 +86,8 @@ mod presets;
 pub(crate) mod transfer;
 pub use bindings::{enrich_model, public_models, resolve as resolve_binding};
 
+use std::collections::HashMap;
+use std::sync::{Arc as StdArc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
@@ -860,11 +862,34 @@ fn raw_item_of<'a>(items: &'a [Value], id: &str) -> Option<&'a Map<String, Value
 
 /// 按 id 取一条；不存在返回 None。
 pub fn get(id: &str) -> Option<Value> {
-    // 在共享快照里定位并只归一命中那一条：逐账号路径（公开形态 / 余额查询）
-    // 每次调用都走这里，不能为查一条记录重建整份列表。
+    static CACHE: OnceLock<Mutex<Option<(usize, HashMap<String, Value>)>>> = OnceLock::new();
     let items = shared_list();
+    let key = StdArc::as_ptr(&items) as usize;
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached, entries)) = guard.as_ref() {
+            if *cached == key {
+                if let Some(value) = entries.get(id) {
+                    return Some(value.clone());
+                }
+            }
+        }
+    }
     let object = raw_item_of(&items, id)?;
-    Some(item_of(object))
+    let value = item_of(object);
+    if let Ok(mut guard) = cache.lock() {
+        let refresh = match guard.as_mut() {
+            Some((cached, entries)) if *cached == key => {
+                entries.insert(id.to_string(), value.clone());
+                false
+            }
+            _ => true,
+        };
+        if refresh {
+            *guard = Some((key, HashMap::from([(id.to_string(), value.clone())])));
+        }
+    }
+    Some(value)
 }
 
 /// 仅读取计价目录匹配所需的 `(presetKey, baseUrl)`（均已小写去空白），
