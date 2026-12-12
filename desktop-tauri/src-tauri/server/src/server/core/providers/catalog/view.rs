@@ -1,7 +1,7 @@
 //! 模型的管理视图和对外视图。所有对外出口使用相同的开启绑定集合。
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc as StdArc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
@@ -414,8 +414,7 @@ pub fn models_with_provider(
 
 pub fn session_models(store: &AccountStore) -> Vec<Value> {
     static CACHE: OnceLock<Mutex<Option<(usize, Instant, Vec<Value>)>>> = OnceLock::new();
-    let snapshot = store.routing_snapshot();
-    let key = StdArc::as_ptr(&snapshot) as usize;
+    let key = super::generation() as usize;
     let cache = CACHE.get_or_init(|| Mutex::new(None));
     if let Ok(guard) = cache.lock() {
         if let Some((cached, at, value)) = guard.as_ref() {

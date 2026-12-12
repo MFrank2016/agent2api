@@ -97,11 +97,13 @@ pub(super) fn validate_change(
     let previous = bindings(old_models, old_mappings);
     let mut active = HashMap::new();
     for (raw_alias, alias, target, enabled) in bindings(models, mappings) {
-        if !previous.iter().any(|(old_raw, _, old_target, _)| {
-            old_raw == &raw_alias && old_target == &target
-        }) && previous.iter().any(|(_, old_alias, old_target, enabled)| {
-            old_alias == &alias && old_target != &target && *enabled
-        }) {
+        if !previous
+            .iter()
+            .any(|(old_raw, _, old_target, _)| old_raw == &raw_alias && old_target == &target)
+            && previous.iter().any(|(_, old_alias, old_target, enabled)| {
+                old_alias == &alias && old_target != &target && *enabled
+            })
+        {
             return Err(GatewayError::with_status(
                 409,
                 format!("模型 ID「{raw_alias}」在该提供商已有启用绑定，请先关闭它再添加"),
@@ -184,10 +186,7 @@ pub fn resolve(provider: &Value, requested: &str) -> Option<(String, Option<Stri
                     .unwrap_or(true)
             })
         {
-            return Some((
-                native_id,
-                default.and_then(level).or_else(|| level(model)),
-            ));
+            return Some((native_id, default.and_then(level).or_else(|| level(model))));
         }
     }
     mappings.iter().find_map(|mapping| {
@@ -287,12 +286,7 @@ pub fn public_models(provider: &Value) -> Vec<Value> {
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let mut names = Vec::new();
-    names.extend(
-        models
-            .iter()
-            .filter(|model| enabled(model))
-            .map(model_id),
-    );
+    names.extend(models.iter().filter(|model| enabled(model)).map(model_id));
     if let Some(mappings) = provider.get("mappings").and_then(Value::as_array) {
         names.extend(
             mappings
@@ -306,22 +300,23 @@ pub fn public_models(provider: &Value) -> Vec<Value> {
                 }),
         );
     }
+    let by_target: HashMap<String, &Value> = models
+        .iter()
+        .map(|model| (model_id(model).to_ascii_lowercase(), model))
+        .collect();
+    let mut seen = HashSet::new();
     let mut result = Vec::new();
     for name in names {
-        if name.is_empty()
-            || result
-                .iter()
-                .any(|model| model_id(model).eq_ignore_ascii_case(&name))
-        {
+        if name.is_empty() || !seen.insert(name.to_ascii_lowercase()) {
             continue;
         }
         let Some((target, _)) = resolve(provider, &name) else {
             continue;
         };
         let fallback_entry = json!({ "id": target });
-        let target_entry = models
-            .iter()
-            .find(|model| model_id(model).eq_ignore_ascii_case(&target))
+        let target_entry = by_target
+            .get(&target.to_ascii_lowercase())
+            .copied()
             .unwrap_or(&fallback_entry);
         let (mut item, _) = enrich_model(target_entry);
         let effective_protocol = super::effective_protocol_of_provider(provider, Some(&target));
@@ -367,7 +362,10 @@ mod tests {
         assert_eq!(enriched["supportsVideo"], json!(false));
         assert_eq!(enriched["supportsReasoning"], json!(true));
         assert_eq!(enriched["capSources"]["maxInputTokens"], json!("modelsdev"));
-        assert_eq!(enriched["capSources"]["supportsToolCall"], json!("modelsdev"));
+        assert_eq!(
+            enriched["capSources"]["supportsToolCall"],
+            json!("modelsdev")
+        );
         assert_eq!(enriched["reasoningLevels"], json!(["low", "high", "max"]));
         assert_eq!(enriched["reasoningSource"], json!("modelsdev"));
 
@@ -384,7 +382,10 @@ mod tests {
         assert_eq!(enriched["maxOutputTokens"], json!(384_000));
         assert_eq!(enriched["supportsReasoning"], json!(false));
         assert_eq!(enriched["capSources"]["maxInputTokens"], json!("user"));
-        assert_eq!(enriched["capSources"]["maxOutputTokens"], json!("modelsdev"));
+        assert_eq!(
+            enriched["capSources"]["maxOutputTokens"],
+            json!("modelsdev")
+        );
         assert_eq!(enriched["capSources"]["supportsReasoning"], json!("user"));
         assert_eq!(enriched["reasoningLevels"], json!([]));
     }
@@ -419,7 +420,10 @@ mod tests {
         assert_eq!(alias_item["maxInputTokens"], json!(1_000_000));
         assert_eq!(alias_item["maxOutputTokens"], json!(65_536));
         assert_eq!(alias_item["supportsToolCall"], json!(true));
-        assert_eq!(alias_item["capSources"]["maxInputTokens"], json!("modelsdev"));
+        assert_eq!(
+            alias_item["capSources"]["maxInputTokens"],
+            json!("modelsdev")
+        );
         assert_eq!(alias_item["capSources"]["maxOutputTokens"], json!("user"));
         assert_eq!(alias_item["reasoningLevels"], json!(["low", "high", "max"]));
     }
