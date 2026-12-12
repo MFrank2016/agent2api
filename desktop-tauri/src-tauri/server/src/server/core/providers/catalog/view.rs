@@ -1,6 +1,8 @@
 //! 模型的管理视图和对外视图。所有对外出口使用相同的开启绑定集合。
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc as StdArc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
@@ -11,8 +13,13 @@ use crate::server::core::model_meta;
 use crate::server::core::model_rules;
 use crate::server::core::models::{list_response_from, model_id, suggest_from};
 
-use super::routing::{builtin_target, entry_id_in_manifest, providers_for_model_with, split_provider_prefixed_model};
-use super::{active_manifests, aggregate_source, all_provider_ids, managed_manifests, manifest_for_provider, refresh_meta_for_provider};
+use super::routing::{
+    builtin_target, entry_id_in_manifest, providers_for_model_with, split_provider_prefixed_model,
+};
+use super::{
+    active_manifests, aggregate_source, all_provider_ids, managed_manifests, manifest_for_provider,
+    refresh_meta_for_provider,
+};
 
 /// 一家会对外广告哪些名字：清单里原生的上游 id + **已启用**的映射别名。
 ///
@@ -64,22 +71,29 @@ fn public_builtin_items(active: &[(String, Vec<Value>)]) -> Vec<(String, Value)>
     for (provider, manifest) in active {
         let names = advertised_names(&rules, provider, manifest);
         for name in names {
-            let Some(wire) = builtin_target(&rules, provider, manifest, &name) else { continue };
-            let Some(upstream) = manifest.iter().find(|item| model_id(item) == wire.model) else { continue };
+            let Some(wire) = builtin_target(&rules, provider, manifest, &name) else {
+                continue;
+            };
+            let Some(upstream) = manifest.iter().find(|item| model_id(item) == wire.model) else {
+                continue;
+            };
             let custom_owned_by = rules
                 .binding(provider, &name, &wire.model)
                 .and_then(|mapping| mapping.owned_by.as_deref());
-            let owned_by = crate::server::core::models::resolve_owned_by(
-                &name,
-                custom_owned_by,
-                provider,
-            );
-            let mut item = crate::server::core::models::list_item_with_owner(upstream, provider, &owned_by);
+            let owned_by =
+                crate::server::core::models::resolve_owned_by(&name, custom_owned_by, provider);
+            let mut item =
+                crate::server::core::models::list_item_with_owner(upstream, provider, &owned_by);
             if let Some(index) = claimed.get(&name.to_lowercase()).copied() {
                 let existing = &mut result[index].1;
-                if item.get("supports_image_generation").and_then(Value::as_bool) == Some(true)
+                if item
+                    .get("supports_image_generation")
+                    .and_then(Value::as_bool)
+                    == Some(true)
                     && existing.get("kind").and_then(Value::as_str) == Some("image")
-                { existing["supports_image_generation"] = Value::Bool(true); }
+                {
+                    existing["supports_image_generation"] = Value::Bool(true);
+                }
                 if item.get("supports_image_editing").and_then(Value::as_bool) == Some(true)
                     && existing.get("kind").and_then(Value::as_str) == Some("image")
                 {
@@ -132,7 +146,8 @@ fn provider_prefixed_items(
             return;
         }
         let prefixed_id = format!("{prefix}/{raw_id}");
-        if !key_scope::allows_model(scope, &prefixed_id) && !key_scope::allows_model(scope, &raw_id) {
+        if !key_scope::allows_model(scope, &prefixed_id) && !key_scope::allows_model(scope, &raw_id)
+        {
             return;
         }
         if !claimed.insert(prefixed_id.to_lowercase()) {
@@ -162,7 +177,10 @@ fn provider_prefixed_items(
             continue;
         }
         for model in models {
-            push_prefixed(&provider, crate::server::core::models::list_item(&model, &provider));
+            push_prefixed(
+                &provider,
+                crate::server::core::models::list_item(&model, &provider),
+            );
         }
     }
     out
@@ -177,8 +195,9 @@ pub(super) fn models_response_with_active(
     scope: Option<&KeyScope>,
     active: Vec<(String, Vec<Value>)>,
 ) -> Value {
-    let allowed_account_providers: Option<HashSet<String>> =
-        scope.filter(|scope| scope.restricts_accounts()).map(|scope| {
+    let allowed_account_providers: Option<HashSet<String>> = scope
+        .filter(|scope| scope.restricts_accounts())
+        .map(|scope| {
             store
                 .routing_snapshot()
                 .accounts
@@ -193,7 +212,8 @@ pub(super) fn models_response_with_active(
                 })
                 .collect()
         });
-    let active: Vec<_> = active.into_iter()
+    let active: Vec<_> = active
+        .into_iter()
         .filter(|(provider, _)| {
             key_scope::allows_provider(scope, provider)
                 && allowed_account_providers
@@ -202,7 +222,8 @@ pub(super) fn models_response_with_active(
         })
         .collect();
     let (source, refreshed_at) = aggregate_source(&active);
-    let mut data: Vec<_> = public_builtin_items(&active).into_iter()
+    let mut data: Vec<_> = public_builtin_items(&active)
+        .into_iter()
         .map(|(_, item)| item)
         .filter(|item| key_scope::allows_model(scope, &model_id(item)))
         .collect();
@@ -224,7 +245,11 @@ pub(super) fn models_response_with_active(
         }
     }
     crate::server::core::routing_groups::append_public(store, scope, &mut data);
-    let source = if data.len() > builtin_count { "aggregate" } else { source };
+    let source = if data.len() > builtin_count {
+        "aggregate"
+    } else {
+        source
+    };
     list_response_from(data, source, refreshed_at)
 }
 
@@ -240,7 +265,9 @@ pub fn has_available_providers(store: &AccountStore) -> bool {
     let accounts = store.routing_snapshot();
     accounts.available_providers.iter().any(|id| {
         crate::server::core::providers::is_executable_provider(id)
-            || super::super::executable_provider_ids().iter().any(|known| known == id)
+            || super::super::executable_provider_ids()
+                .iter()
+                .any(|known| known == id)
     })
 }
 
@@ -274,10 +301,20 @@ pub fn upstream_model_ids(store: &AccountStore) -> Vec<String> {
         }
     }
     for provider in crate::server::core::custom_providers::list() {
-        for item in provider.get("models").and_then(Value::as_array).into_iter().flatten() {
+        for item in provider
+            .get("models")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             push(model_id(item));
         }
-        for mapping in provider.get("mappings").and_then(Value::as_array).into_iter().flatten() {
+        for mapping in provider
+            .get("mappings")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             if let Some(target) = mapping.get("target").and_then(Value::as_str) {
                 push(target.to_string());
             }
@@ -289,14 +326,22 @@ pub fn upstream_model_ids(store: &AccountStore) -> Vec<String> {
 
 pub fn advertised_manifest_contains(store: &AccountStore, model: &str) -> bool {
     let snapshot = super::validation_snapshot(store);
-    if snapshot.models.iter().any(|id| id.eq_ignore_ascii_case(model)) {
+    if snapshot
+        .models
+        .iter()
+        .any(|id| id.eq_ignore_ascii_case(model))
+    {
         return true;
     }
     // 兼容英文提供商标识前缀（例如 `raccoon/xxx` 对应目录里广告的 `小浣熊/xxx`）
     if let Some((target_provider, inner_model)) = split_provider_prefixed_model(model) {
         let label = super::super::label_of(&target_provider);
         let canonical = format!("{}/{inner_model}", label.trim());
-        if snapshot.models.iter().any(|id| id.eq_ignore_ascii_case(&canonical)) {
+        if snapshot
+            .models
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(&canonical))
+        {
             return true;
         }
     }
@@ -307,10 +352,14 @@ pub fn suggest_advertised(store: &AccountStore, model: &str, limit: usize) -> Ve
     suggest_from(advertised_model_ids(store), model, limit)
 }
 
-pub fn models_with_provider(store: &AccountStore, scope: Option<&KeyScope>) -> Vec<(String, Value)> {
+pub fn models_with_provider(
+    store: &AccountStore,
+    scope: Option<&KeyScope>,
+) -> Vec<(String, Value)> {
     let active = active_manifests(store);
-    let allowed_account_providers: Option<HashSet<String>> =
-        scope.filter(|scope| scope.restricts_accounts()).map(|scope| {
+    let allowed_account_providers: Option<HashSet<String>> = scope
+        .filter(|scope| scope.restricts_accounts())
+        .map(|scope| {
             store
                 .routing_snapshot()
                 .accounts
@@ -325,7 +374,8 @@ pub fn models_with_provider(store: &AccountStore, scope: Option<&KeyScope>) -> V
                 })
                 .collect()
         });
-    let active: Vec<_> = active.into_iter()
+    let active: Vec<_> = active
+        .into_iter()
         .filter(|(provider, _)| {
             key_scope::allows_provider(scope, provider)
                 && allowed_account_providers
@@ -333,13 +383,19 @@ pub fn models_with_provider(store: &AccountStore, scope: Option<&KeyScope>) -> V
                     .is_none_or(|allowed| allowed.contains(&provider.to_ascii_lowercase()))
         })
         .collect();
-    let mut rows: Vec<(String, Value)> = public_builtin_items(&active).into_iter()
+    let mut rows: Vec<(String, Value)> = public_builtin_items(&active)
+        .into_iter()
         .filter(|(_, item)| key_scope::allows_model(scope, &model_id(item)))
         .collect();
-    let mut claimed: HashSet<String> = rows.iter()
+    let mut claimed: HashSet<String> = rows
+        .iter()
         .map(|(_, item)| model_id(item).to_lowercase())
         .collect();
-    rows.extend(super::super::custom::models_response_with_provider(store, scope, &mut claimed));
+    rows.extend(super::super::custom::models_response_with_provider(
+        store,
+        scope,
+        &mut claimed,
+    ));
     rows.extend(provider_prefixed_items(
         store,
         scope,
@@ -357,22 +413,48 @@ pub fn models_with_provider(store: &AccountStore, scope: Option<&KeyScope>) -> V
 }
 
 pub fn session_models(store: &AccountStore) -> Vec<Value> {
-    models_with_provider(store, None).into_iter().map(|(provider, mut item)| {
-            let is_default = item.get("is_default").cloned().unwrap_or(Value::Bool(false));
+    static CACHE: OnceLock<Mutex<Option<(usize, Instant, Vec<Value>)>>> = OnceLock::new();
+    let snapshot = store.routing_snapshot();
+    let key = StdArc::as_ptr(&snapshot) as usize;
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached, at, value)) = guard.as_ref() {
+            if *cached == key && at.elapsed() < Duration::from_secs(5) {
+                return value.clone();
+            }
+        }
+    }
+    let value: Vec<Value> = models_with_provider(store, None)
+        .into_iter()
+        .map(|(provider, mut item)| {
+            let is_default = item
+                .get("is_default")
+                .cloned()
+                .unwrap_or(Value::Bool(false));
             if let Some(object) = item.as_object_mut() {
-                object.insert("providerLabel".to_string(), Value::String(super::super::label_of(&provider)));
+                object.insert(
+                    "providerLabel".to_string(),
+                    Value::String(super::super::label_of(&provider)),
+                );
                 object.insert("provider".to_string(), Value::String(provider));
                 object.insert("isDefault".to_string(), is_default);
             }
             item
-        }).collect()
+        })
+        .collect();
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((key, Instant::now(), value.clone()));
+    }
+    value
 }
 
 pub fn models_by_provider(store: &AccountStore) -> Value {
     let mut map = Map::new();
     for (provider, manifest) in active_manifests(store) {
-        let mut names: Vec<_> = public_builtin_items(&[(provider.clone(), manifest)]).into_iter()
-            .map(|(_, item)| model_id(&item)).collect();
+        let mut names: Vec<_> = public_builtin_items(&[(provider.clone(), manifest)])
+            .into_iter()
+            .map(|(_, item)| model_id(&item))
+            .collect();
         names.sort_by_key(|name| name.to_lowercase());
         map.insert(provider, json!(names));
     }
@@ -383,16 +465,20 @@ pub fn models_by_provider(store: &AccountStore) -> Value {
     }
     let profiles = crate::server::config::routing_profiles();
     for group in profiles.groups.values() {
-        let names_for_group = std::iter::once(group.model.as_str()).chain(
-            group.exact_aliases().filter(|alias| {
-                profiles.group_for_exact_model(alias).is_some_and(|selected| selected.id == group.id)
-            }),
-        );
+        let names_for_group =
+            std::iter::once(group.model.as_str()).chain(group.exact_aliases().filter(|alias| {
+                profiles
+                    .group_for_exact_model(alias)
+                    .is_some_and(|selected| selected.id == group.id)
+            }));
         let names_for_group: Vec<_> = names_for_group.collect();
         for member in group.members.iter().filter(|member| member.included) {
             if let Some(names) = map.get_mut(&member.provider).and_then(Value::as_array_mut) {
                 for &alias in &names_for_group {
-                    if !names.iter().any(|name| name.as_str().is_some_and(|name| name.eq_ignore_ascii_case(alias))) {
+                    if !names.iter().any(|name| {
+                        name.as_str()
+                            .is_some_and(|name| name.eq_ignore_ascii_case(alias))
+                    }) {
                         names.push(alias.into());
                     }
                 }
@@ -438,14 +524,20 @@ fn push_managed_model(
     if let Some(indices) = mappings_by_target.get(&id.to_ascii_lowercase()) {
         for &index in indices {
             let mapping = &rules.mappings[index];
-            if !mapping.provider.as_deref().map_or(true, |owner| owner.eq_ignore_ascii_case(provider)) {
+            if !mapping
+                .provider
+                .as_deref()
+                .map_or(true, |owner| owner.eq_ignore_ascii_case(provider))
+            {
                 continue;
             }
             attached.insert(index);
-            if mapping.alias == id
-                || aliases.iter().any(|alias: &String| alias == &mapping.alias)
-            { continue; }
-            let Some(effective) = rules.binding(provider, &mapping.alias, &id) else { continue };
+            if mapping.alias == id || aliases.iter().any(|alias: &String| alias == &mapping.alias) {
+                continue;
+            }
+            let Some(effective) = rules.binding(provider, &mapping.alias, &id) else {
+                continue;
+            };
             aliases.push(mapping.alias.clone());
             mappings.push(json!({
                 "alias": effective.alias, "target": id, "provider": provider,
@@ -457,7 +549,9 @@ fn push_managed_model(
     }
     let source = if item.get("_manualModel").and_then(Value::as_bool) == Some(true) {
         "manual"
-    } else { source };
+    } else {
+        source
+    };
     // 覆盖键列表从本次规则快照里查，不逐行重新获取配置。
     let cap_overrides: Vec<String> = rules
         .capabilities
@@ -594,8 +688,13 @@ pub fn manage_view(store: &AccountStore) -> Value {
         manifest.sort_by_key(|item| !rules.default_enabled(&provider, &model_id(item)));
         let (remote, refreshed_at) = refresh_meta_for_provider(&provider);
         let source = if remote { "remote" } else { "builtin" };
-        let count = manifest.iter().map(model_id).filter(|id| !id.is_empty())
-            .map(|id| id.to_lowercase()).collect::<HashSet<_>>().len();
+        let count = manifest
+            .iter()
+            .map(model_id)
+            .filter(|id| !id.is_empty())
+            .map(|id| id.to_lowercase())
+            .collect::<HashSet<_>>()
+            .len();
         providers.push(json!({
             "provider": provider,
             "providerLabel": super::super::label_of(&provider),
@@ -606,8 +705,19 @@ pub fn manage_view(store: &AccountStore) -> Value {
         }));
         for item in manifest.iter().cloned() {
             push_managed_model(
-                &rules, &mappings_by_target, &pricing, now_ms, &mut models, &mut mappings, &mut attached, &mut claimed,
-                &provider, source, refreshed_at, &manifest, item,
+                &rules,
+                &mappings_by_target,
+                &pricing,
+                now_ms,
+                &mut models,
+                &mut mappings,
+                &mut attached,
+                &mut claimed,
+                &provider,
+                source,
+                refreshed_at,
+                &manifest,
+                item,
             );
         }
         managed_manifests_map.insert(provider_lower, manifest);
@@ -616,7 +726,9 @@ pub fn manage_view(store: &AccountStore) -> Value {
     let mut all_provider_manifests: Option<Vec<(String, Vec<Value>)>> = None;
     let mut custom_providers_cache: Option<std::sync::Arc<Vec<Value>>> = None;
     for (index, mapping) in rules.mappings.iter().enumerate() {
-        if attached.contains(&index) { continue; }
+        if attached.contains(&index) {
+            continue;
+        }
         // 归属的家不在本视图里就跳过（见 `managed_manifests_map` 的说明）。旧版全局
         // 条目（provider 缺失）不属于任何一家，不受这条约束 —— 它是「对所有家生效」
         // 的遗留形态，没有「哪一家没出现」这回事。
@@ -644,7 +756,8 @@ pub fn manage_view(store: &AccountStore) -> Value {
                 });
                 let custom_list = custom_providers_cache
                     .get_or_insert_with(crate::server::core::custom_providers::shared_list);
-                !providers_for_model_with(&rules, manifests, custom_list, &mapping.target).is_empty()
+                !providers_for_model_with(&rules, manifests, custom_list, &mapping.target)
+                    .is_empty()
             }
         };
         let enabled = match owner_manifest {
