@@ -413,12 +413,11 @@ pub fn models_with_provider(
 }
 
 pub fn session_models(store: &AccountStore) -> Vec<Value> {
-    static CACHE: OnceLock<Mutex<Option<(usize, Instant, Vec<Value>)>>> = OnceLock::new();
-    let key = super::generation() as usize;
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<Value>)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(None));
     if let Ok(guard) = cache.lock() {
-        if let Some((cached, at, value)) = guard.as_ref() {
-            if *cached == key && at.elapsed() < Duration::from_secs(5) {
+        if let Some((at, value)) = guard.as_ref() {
+            if at.elapsed() < Duration::from_secs(10) {
                 return value.clone();
             }
         }
@@ -442,7 +441,7 @@ pub fn session_models(store: &AccountStore) -> Vec<Value> {
         })
         .collect();
     if let Ok(mut guard) = cache.lock() {
-        *guard = Some((key, Instant::now(), value.clone()));
+        *guard = Some((Instant::now(), value.clone()));
     }
     value
 }
