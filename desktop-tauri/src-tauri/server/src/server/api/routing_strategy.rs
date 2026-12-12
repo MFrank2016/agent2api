@@ -235,6 +235,7 @@ fn parse_routing_patch(object: &Map<String, Value>) -> Result<RoutingPatch, Stri
         config::ROUTING_BREAKER_MAX_SUCCESS,
     )?;
     patch.shadow_quota_kind = parse_bool(object, config::KEY_ROUTING_SHADOW_QUOTA_KIND)?;
+    patch.provider_prefixed_models = parse_bool(object, config::KEY_ROUTING_PROVIDER_PREFIXED_MODELS)?;
 
     Ok(patch)
 }
@@ -274,6 +275,7 @@ fn routing_patch_is_empty(patch: &RoutingPatch) -> bool {
         && patch.breaker_timeout_seconds.is_none()
         && patch.breaker_success_threshold.is_none()
         && patch.shadow_quota_kind.is_none()
+        && patch.provider_prefixed_models.is_none()
 }
 
 /// 统一的路由设置响应体（GET 与 POST 共用；`/api/routing` 别名也复用它）。

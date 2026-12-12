@@ -106,8 +106,18 @@ export type GrowthTask = {
 type CheckinBridge = {
   getCheckinCenter?: () => Promise<CheckinCenter | null | undefined>;
   checkinAllAccounts?: (
-    id?: string,
+    arg?:
+      | string
+      | {
+          id?: string;
+          provider?: string;
+          providers?: string[];
+        },
   ) => Promise<CheckinRunResult | null | undefined>;
+  updateAccount?: (
+    id: string,
+    patch: Record<string, unknown>,
+  ) => Promise<unknown>;
   runCheckinActivity?: (
     id: string,
     mode: string,
@@ -564,8 +574,18 @@ function onboardingIds(candidates: string[] | null): string[] {
   return rows.filter((row) => wanted.has(row.id)).map((row) => row.id);
 }
 
-/** 全部签到（`id` 为空 = 签全部可签账号） */
-export async function runAllCheckin(accountId?: string): Promise<void> {
+/**
+ * 全部签到（`accountId` 为空且 `provider` 为空 = 签全部可签账号；给了 `provider`
+ * 则只签该分类）。
+ *
+ * ── 为什么保留 afterSignHook 跟进 ──────────────────────────
+ * 整次签到成功后，把快照里有新手福利的账号（或只限本次那一个）交给
+ * `checkin-onboarding` 去查询 / 补领；没注册时静默跳过。
+ */
+export async function runAllCheckin(
+  accountId?: string,
+  provider?: string,
+): Promise<void> {
   if (store.runningAll) return;
   patch({ runningAll: true });
   const stopWatch = (
@@ -573,7 +593,8 @@ export async function runAllCheckin(accountId?: string): Promise<void> {
   ).wbZcodeClaimVerification?.watch?.(accountId);
   let signed = false;
   try {
-    const result = await bridge().checkinAllAccounts?.(accountId);
+    const arg = accountId ? accountId : provider ? { provider } : undefined;
+    const result = await bridge().checkinAllAccounts?.(arg);
     reportRunResult(result);
     signed = result !== null && result !== undefined;
   } catch (error) {
@@ -585,6 +606,24 @@ export async function runAllCheckin(accountId?: string): Promise<void> {
   }
   // 签到成功后自动跟进新手福利（失败不触发；见 `checkin-onboarding` 的说明）
   if (signed) afterSignHook?.(onboardingIds(accountId ? [accountId] : null));
+}
+
+/** 切换单账号「参与签到」开关（关闭后跳过定时与全部签到，不影响手动单签） */
+export async function toggleAccountCheckinEnabled(
+  accountId: string,
+  enabled: boolean,
+): Promise<void> {
+  if (store.saving) return;
+  patch({ saving: true });
+  try {
+    await bridge().updateAccount?.(accountId, { checkinEnabled: enabled });
+    toast(t(enabled ? "已开启该账号参与签到" : "已关闭该账号参与签到"), "ok");
+    await loadCenter(true);
+  } catch (error) {
+    toast(`${t("保存失败")}：${errorMessage(error)}`, "err");
+  } finally {
+    patch({ saving: false });
+  }
 }
 
 /**

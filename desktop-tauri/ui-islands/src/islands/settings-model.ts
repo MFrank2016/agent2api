@@ -161,7 +161,12 @@ export type AppSettings = {
   lanPanel: boolean;
   /** 轻量模式：关窗销毁界面进程（释放 WebView2 内存），托盘按需重建 */
   lightweightMode: boolean;
+  /** 硬件加速（关闭后需重启生效） */
   hardwareAcceleration: boolean;
+  /** 开启独立置顶灵动岛悬浮窗（兼容本机与远程模式） */
+  floatIslandEnabled?: boolean;
+  /** 启动时仅显示灵动岛悬浮窗，不弹出主窗口 */
+  floatIslandLaunchOnly?: boolean;
 };
 
 export type GraphicsSettings = {
@@ -354,57 +359,69 @@ export type MaskingPatch = {
 /** 本页用到的壳 / HTTP 桥（方法名与 bridge.rs 一一对应，一个都不能改） */
 export type SettingsBridge = {
   /** 'desktop' | 'web'：面板登录那一块只在网页端有意义 */
-  platform?: string
-  getAppSettings(): Promise<AppSettings | null | undefined>
-  saveAppSettings(patch: AppSettings): Promise<AppSettings | null | undefined>
-  getGraphicsSettings?(): Promise<GraphicsSettings>
-  saveGraphicsSettings?(enabled: boolean): Promise<void>
-  exportAccounts(): Promise<ExportResult | null | undefined>
-  importAccounts(): Promise<ImportResult | null | undefined>
-  getRetention(): Promise<unknown>
-  saveRetention(patch: Record<string, number | boolean>): Promise<unknown>
-  getRetry(): Promise<unknown>
-  saveRetry(patch: Record<string, unknown>): Promise<unknown>
-  getTimeouts(): Promise<unknown>
-  saveTimeouts(patch: Record<string, number>): Promise<unknown>
-  getStreamKeepalive(): Promise<unknown>
-  saveStreamKeepalive(patch: { enabled?: boolean; seconds?: number }): Promise<unknown>
-  getQueue(): Promise<unknown>
-  saveQueue(patch: Record<string, number>): Promise<unknown>
-  getImageCompress(): Promise<unknown>
-  saveImageCompress(patch: Record<string, number | boolean>): Promise<unknown>
-  getUsageSchedule?(): Promise<unknown>
-  saveUsageSchedule?(patch: Record<string, unknown>): Promise<unknown>
-  getDebug(): Promise<unknown>
-  saveDebug(enabled: boolean): Promise<unknown>
-  getSanitize(): Promise<unknown>
-  saveSanitize(patch: boolean | SanitizePatch): Promise<unknown>
+  platform?: string;
+  getAppSettings(): Promise<AppSettings | null | undefined>;
+  saveAppSettings(patch: AppSettings): Promise<AppSettings | null | undefined>;
+  getGraphicsSettings?(): Promise<GraphicsSettings>;
+  saveGraphicsSettings?(enabled: boolean): Promise<void>;
+  exportAccounts(): Promise<ExportResult | null | undefined>;
+  importAccounts(): Promise<ImportResult | null | undefined>;
+  getRetention(): Promise<unknown>;
+  saveRetention(patch: Record<string, number | boolean>): Promise<unknown>;
+  getRetry(): Promise<unknown>;
+  saveRetry(patch: Record<string, unknown>): Promise<unknown>;
+  getTimeouts(): Promise<unknown>;
+  saveTimeouts(patch: Record<string, number>): Promise<unknown>;
+  getStreamKeepalive(): Promise<unknown>;
+  saveStreamKeepalive(patch: {
+    enabled?: boolean;
+    seconds?: number;
+  }): Promise<unknown>;
+  getQueue(): Promise<unknown>;
+  saveQueue(patch: Record<string, number>): Promise<unknown>;
+  getImageCompress(): Promise<unknown>;
+  saveImageCompress(patch: Record<string, number | boolean>): Promise<unknown>;
+  getUsageSchedule?(): Promise<unknown>;
+  saveUsageSchedule?(patch: Record<string, unknown>): Promise<unknown>;
+  getDebug(): Promise<unknown>;
+  saveDebug(enabled: boolean): Promise<unknown>;
+  getSanitize(): Promise<unknown>;
+  saveSanitize(patch: boolean | SanitizePatch): Promise<unknown>;
   /** 隐私脱敏：读 / 写 / 试运行 */
-  getPrivacy?(): Promise<unknown>
-  savePrivacy?(payload: Record<string, unknown>): Promise<unknown>
-  testPrivacy?(payload: { text: string; config?: Record<string, unknown> }): Promise<unknown>
+  getPrivacy?(): Promise<unknown>;
+  savePrivacy?(payload: Record<string, unknown>): Promise<unknown>;
+  testPrivacy?(payload: {
+    text: string;
+    config?: Record<string, unknown>;
+  }): Promise<unknown>;
   /** 可逆出站脱敏（密钥 / 个人信息 / 自定义词）；GET 与 PUT 同形 */
-  getMasking(): Promise<unknown>
-  saveMasking(patch: MaskingPatch): Promise<unknown>
-  getThinkStrip(): Promise<unknown>
-  saveThinkStrip(enabled: boolean): Promise<unknown>
-  getProviderOptions(): Promise<unknown>
-  saveProviderOption(providerId: string, key: string, value: boolean | null): Promise<unknown>
-  getWebToolEmulation?(): Promise<unknown>
-  saveWebToolEmulation?(enabled: boolean): Promise<unknown>
-  getDeveloperRoleCompat(): Promise<unknown>
-  saveDeveloperRoleCompat(enabled: boolean): Promise<unknown>
-  getReasoningCollapse(): Promise<unknown>
-  saveReasoningCollapse(enabled: boolean): Promise<unknown>
-  getClineHeaders(): Promise<unknown>
-  saveClineHeaders(overrides: Record<string, string>): Promise<unknown>
-  getCors(): Promise<unknown>
-  saveCors(enabled: boolean): Promise<unknown>
-  getPrompt(): Promise<unknown>
-  savePrompt(payload: PromptPatch): Promise<unknown>
-  getStorage(): Promise<unknown>
-  getCaptchaSetting(): Promise<CaptchaSetting | null | undefined>
-  saveCaptchaSetting(patch: CaptchaPatch): Promise<CaptchaSetting | null | undefined>
+  getMasking(): Promise<unknown>;
+  saveMasking(patch: MaskingPatch): Promise<unknown>;
+  getThinkStrip(): Promise<unknown>;
+  saveThinkStrip(enabled: boolean): Promise<unknown>;
+  getProviderOptions(): Promise<unknown>;
+  saveProviderOption(
+    providerId: string,
+    key: string,
+    value: boolean | null,
+  ): Promise<unknown>;
+  getWebToolEmulation?(): Promise<unknown>;
+  saveWebToolEmulation?(enabled: boolean): Promise<unknown>;
+  getDeveloperRoleCompat(): Promise<unknown>;
+  saveDeveloperRoleCompat(enabled: boolean): Promise<unknown>;
+  getReasoningCollapse(): Promise<unknown>;
+  saveReasoningCollapse(enabled: boolean): Promise<unknown>;
+  getClineHeaders(): Promise<unknown>;
+  saveClineHeaders(overrides: Record<string, string>): Promise<unknown>;
+  getCors(): Promise<unknown>;
+  saveCors(enabled: boolean): Promise<unknown>;
+  getPrompt(): Promise<unknown>;
+  savePrompt(payload: PromptPatch): Promise<unknown>;
+  getStorage(): Promise<unknown>;
+  getCaptchaSetting(): Promise<CaptchaSetting | null | undefined>;
+  saveCaptchaSetting(
+    patch: CaptchaPatch,
+  ): Promise<CaptchaSetting | null | undefined>;
   /** 面板账户信息（设置页「账户」分类）；未注册时 registered=false */
   getPanelAccount(): Promise<PanelAccount | null | undefined>;
   /** 改密码：要求旧密码；成功后后端撤销其他会话链，本会话保留 */
@@ -976,6 +993,10 @@ export function normalizeApp(
       result.lightweightMode = record.lightweightMode;
     if (typeof record.hardwareAcceleration === "boolean")
       result.hardwareAcceleration = record.hardwareAcceleration;
+    if (typeof record.floatIslandEnabled === "boolean")
+      result.floatIslandEnabled = record.floatIslandEnabled;
+    if (typeof record.floatIslandLaunchOnly === "boolean")
+      result.floatIslandLaunchOnly = record.floatIslandLaunchOnly;
   }
   return result;
 }
@@ -1125,7 +1146,7 @@ export const TIPS = {
   modelsDev: t(
     "models.dev 是一个开源的模型资料库（社区维护），这里用它补齐「上游没告诉我们」的模型能力：上下文窗口、最大输出、工具调用、图片、视频、是否支持思考，以及这个模型认识哪些思考档位。优先级是：你在「模型能力」里手工改的值 > 上游清单自己声明的值 > models.dev 的值 —— 它只填上游没声明的空位，从不推翻上游已声明的。网关随包内嵌了一份快照，所以离线、首次启动、访问不通时也有数据；开启时会按「模型目录刷新」任务的间隔联网更新（同一轮里一并刷新，也可在这里立即刷新）。关闭只停联网刷新，已经拿到的数据继续用。",
   ),
-} as const
+} as const;
 
 /** 面板底注（`.hint.retention-note`）与各面板内的说明行 */
 export const NOTES = {

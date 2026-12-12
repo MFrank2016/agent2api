@@ -32,11 +32,17 @@ export type RouteMember = {
   accounts: string[];
   accountOrderMode?: RouteAccountOrderMode;
 };
+export type RouteModelMatcher = {
+  mode: "exact" | "prefix" | "suffix" | "contains";
+  pattern: string;
+};
 export type RouteGroup = {
   id: string;
   name: string;
   model: string;
   description: string;
+  ownedBy?: string;
+  matchers?: RouteModelMatcher[];
   strategy: string;
   sticky: string;
   priority?: string;
@@ -48,6 +54,7 @@ export type RouteModelChoice = {
   model: string;
   name: string;
   accountCount: number;
+  enabled?: boolean;
   capabilities: {
     supportsToolCall?: boolean | null;
     supportsImages?: boolean | null;
@@ -147,6 +154,7 @@ export type RouteSettings = {
   routingBreakerThreshold: number;
   routingBreakerTimeoutSeconds: number;
   routingBreakerSuccessThreshold: number;
+  providerPrefixedModels?: boolean;
 };
 export type RoutingWorkspace = {
   model: string | null;

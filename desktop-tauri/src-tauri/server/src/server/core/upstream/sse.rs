@@ -651,19 +651,21 @@ impl ReasoningCoalescer {
         }
     }
 
-    /// 透传一帧，必要时改写 `model`（和/或 `delta.content`）。
+    /// 透传一帧，必要时改写 `model`（和/或 `delta.content`），并把非法的
+    /// `choices[].finish_reason == ""` 归一为 OpenAI 规范要求的 `null`。
     ///
-    /// ── 为什么只改这两处、不做别的 ─────────────────────────────
+    /// ── 为什么只改这几处、不做别的 ─────────────────────────────
     /// 回写是**客户端可见语义**的修正（客户端按自己给的名字识别响应），
-    /// 开头 think 块的剥离同理（客户端不认那些标签）；帧里的其它字段一律
+    /// 开头 think 块的剥离同理（客户端不认那些标签）；`finish_reason` 在 OpenAI
+    /// 协议里是 nullable enum，`""` 是非法值，严格校验的客户端（如 Qoder）会直接
+    /// 整轮报错中断，且网关自身读取时也把 `""` 等价于 `null`。帧里的其它字段一律
     /// 原样透传 —— 上游的异常/噪声字段（空 tool_calls 数组之类）即便看起来
     /// 像是 bug，也不该由网关擅自删除，那会让「代理看到的内容」与「上游发的」
-    /// 出现无从解释的差异。两处都不需要改时返回**原行的字节**，透传逐字节不变。
+    /// 出现无从解释的差异。都不需要改时返回**原行的字节**，透传逐字节不变。
     ///
-    /// `content` 为 `Some` 时把 `choices[0].delta.content` 换成它；`None` 则只做
-    /// model 回写。两条改写走**同一次**克隆 + 序列化：分开做会对同一帧序列化
+    /// `content` 为 `Some` 时把 `choices[0].delta.content` 换成它；`None` 则不做
+    /// 内容改写。所有改写走**同一次**克隆 + 序列化：分开做会对同一帧序列化
     /// 两遍，第二遍还会把第一遍的结果当成上游原文再解析一次。
-    ///
     /// 序列化用 `serde_json::to_string`（紧凑、无空格），与源实现
     /// `JSON.stringify(parsed)` 同形；失败时退回原行（宁可少一次改写，
     /// 也不要下发一条拼坏的帧）。
@@ -677,7 +679,18 @@ impl ReasoningCoalescer {
             object.contains_key("model")
                 && object.get("model").and_then(Value::as_str) != Some(rewrite.requested.as_str())
         });
-        if rewrite_to.is_none() && content.is_none() {
+        let need_finish_reason_fix = object
+            .get("choices")
+            .and_then(Value::as_array)
+            .is_some_and(|choices| {
+                choices.iter().any(|choice| {
+                    choice
+                        .get("finish_reason")
+                        .and_then(Value::as_str)
+                        .is_some_and(str::is_empty)
+                })
+            });
+        if rewrite_to.is_none() && content.is_none() && !need_finish_reason_fix {
             return plain_frame(line);
         }
         let mut next = chunk.clone();
@@ -701,6 +714,21 @@ impl ReasoningCoalescer {
                 return plain_frame(line);
             };
             delta.insert("content".to_string(), Value::String(text.to_string()));
+        }
+        if need_finish_reason_fix {
+            if let Some(choices) = next.get_mut("choices").and_then(Value::as_array_mut) {
+                for choice in choices {
+                    if let Some(choice_map) = choice.as_object_mut() {
+                        if choice_map
+                            .get("finish_reason")
+                            .and_then(Value::as_str)
+                            .is_some_and(str::is_empty)
+                        {
+                            choice_map.insert("finish_reason".to_string(), Value::Null);
+                        }
+                    }
+                }
+            }
         }
         match serde_json::to_string(&next) {
             Ok(text) => Bytes::from(format!("data: {text}\n\n")),
@@ -958,22 +986,42 @@ mod tests {
         r#"data: {"id":"cmb-22097200b9bf11f1a8cfb69a5c373198","model":"deepseek-v4.1-flash","object":"chat.completion.chunk","created":1790436599,"choices":[{"index":0,"delta":{"content":":\n","reasoning_content":"","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}"#,
     ];
 
+    fn normalized_captured(line: &str) -> String {
+        let json_part = line.strip_prefix("data: ").expect("CAPTURED 应为 data: 行");
+        let mut value: Value = serde_json::from_str(json_part).expect("CAPTURED 应为合法 JSON");
+        if let Some(choices) = value.get_mut("choices").and_then(Value::as_array_mut) {
+            for choice in choices {
+                if let Some(map) = choice.as_object_mut() {
+                    if map
+                        .get("finish_reason")
+                        .and_then(Value::as_str)
+                        .is_some_and(str::is_empty)
+                    {
+                        map.insert("finish_reason".to_string(), Value::Null);
+                    }
+                }
+            }
+        }
+        format!("data: {}\n\n", serde_json::to_string(&value).expect("重新序列化失败"))
+    }
+
     #[test]
     fn a_replayed_production_stream_keeps_only_the_text_bearing_frames() {
         let stream: String = CAPTURED.iter().map(|line| format!("{line}\n\n")).collect();
+        let normalized_all: String = CAPTURED.iter().map(|line| normalized_captured(line)).collect();
         let text_bearing: Vec<String> = vec![0, 2, 4, 6]
             .into_iter()
-            .map(|index| format!("{}\n\n", CAPTURED[index]))
+            .map(|index| normalized_captured(CAPTURED[index]))
             .collect();
 
-        // 开启：只留带正文的四帧，且每帧逐字节不变（丢帧是整帧丢，不重写）
+        // 开启：只留带正文的四帧，并将非法的 finish_reason:"" 归一为 null
         let mut on = coalescer(true);
         let dropped = feed(&mut on, &stream);
         assert_eq!(dropped, text_bearing.concat(), "开启时应当只留下带正文的帧");
 
-        // 关闭：七帧原样出去 —— 与接入本功能前的字节完全一致
+        // 关闭：七帧全部保留（仅将非法的 finish_reason:"" 归一为 null）
         let mut off = coalescer(false);
-        assert_eq!(feed(&mut off, &stream), stream, "关掉时要逐字节透传整段流");
+        assert_eq!(feed(&mut off, &stream), normalized_all, "关掉时应保留全部七帧并归一空 finish_reason");
 
         // 客户端拼出来的正文（两种开关对照）
         let content_of = |text: &str| -> String {
@@ -1065,6 +1113,7 @@ mod tests {
     #[test]
     fn a_capable_provider_with_the_switch_off_still_streams_byte_identical_frames() {
         let stream: String = CAPTURED.iter().map(|line| format!("{line}\n\n")).collect();
+        let expected: String = CAPTURED.iter().map(|line| normalized_captured(line)).collect();
         let declared_but_switched_off =
             FramePolicy::assembled(None, true, false, false).strip_newline_chunks;
         let mut coalescer = ReasoningCoalescer::new().with_policy(FramePolicy {
@@ -1077,7 +1126,28 @@ mod tests {
             .iter()
             .map(|frame| String::from_utf8_lossy(frame).to_string())
             .collect();
-        assert_eq!(out, stream, "开关关着时七帧要一字不动地出去");
+        assert_eq!(out, expected, "开关关着时七帧全部保留，仅将非法空 finish_reason 归一为 null");
+    }
+
+    #[test]
+    fn empty_finish_reason_is_normalized_to_null_while_valid_frames_stay_byte_identical() {
+        let mut coalescer = ReasoningCoalescer::new();
+
+        // 非法空串 finish_reason:"" 归一为 null
+        let bad = r#"data: {"id":"cmb-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":""}]}"#;
+        let out = feed(&mut coalescer, &format!("{bad}\n\n"));
+        assert!(out.contains(r#""finish_reason":null"#), "空 finish_reason 必须归一为 null: {out}");
+        assert!(!out.contains(r#""finish_reason":"""#), "不能残留空串 finish_reason: {out}");
+
+        // 合法的 null / stop 保持逐字节原样透传
+        let good_null = frame(json!({"content": "ok"}));
+        assert_eq!(feed(&mut coalescer, &good_null), good_null);
+        let good_stop = raw(json!({
+            "id": "cmb-1",
+            "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+        }));
+        assert_eq!(feed(&mut coalescer, &good_stop), good_stop);
     }
 
     /// OfficeAce 工具调用流的**收尾帧原样字节**（NAS dev `debug_traffic`，

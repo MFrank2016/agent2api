@@ -779,6 +779,10 @@ pub(super) fn routing_from(map: &Map<String, Value>) -> RoutingSettings {
             ROUTING_BREAKER_MAX_SUCCESS,
         ),
         shadow_quota_kind: bool_field(KEY_ROUTING_SHADOW_QUOTA_KIND, defaults.shadow_quota_kind),
+        provider_prefixed_models: bool_field(
+            KEY_ROUTING_PROVIDER_PREFIXED_MODELS,
+            defaults.provider_prefixed_models,
+        ),
     }
 }
 

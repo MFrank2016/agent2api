@@ -173,6 +173,7 @@ fn all_filters_compose_without_losing_the_new_fields() {
         model: Some("wire-model".into()),
         provider: Some("test-provider".into()),
         client: Some("zcode".into()),
+        client_ip: None,
         api_key: Some("key:a".into()),
         production_only: true,
         completed_only: true,
@@ -667,6 +668,9 @@ fn list_query_supports_stream_event_filters_and_stable_summary() {
         error_policy: None,
         parallel_batch: None,
         parallel_outcome: None,
+        proxy_mode: None,
+        proxy_label: None,
+        proxy_addr: None,
     }];
     stats.record(direct_stream);
 

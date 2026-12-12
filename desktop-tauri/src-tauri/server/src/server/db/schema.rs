@@ -436,7 +436,11 @@ pub fn is_reserved(key: &str) -> bool {
 /// 近 24 小时趋势新增「输出速度（tok/s）」折线，重建 `idx_requests_summary` 覆盖
 /// `is_stream` / `decode_tokens` / `decode_ms` / `decode_status` / `duration_ms` /
 /// `first_response_ms`，保持纯索引扫描、避免在共享连接锁内逐行回表。
-pub const SCHEMA_VERSION: i64 = 48;
+/// ── 版本 49：请求日志与报表清理分离标记列 ────────────────────
+/// `requests` 增加 `log_cleared` 与 `stats_cleared` 两列（默认 0）：支持在清理
+/// 请求日志时独立保留报表模块的完整数据（含按天汇总、热力图、缓存命中率与近 24
+/// 小时趋势），或独立重置报表而保留请求明细。
+pub const SCHEMA_VERSION: i64 = 50;
 
 /// 版本 1 的全部表与索引：改造前所有 JSON / JSONL 文件的对应形态。
 ///
@@ -1243,6 +1247,8 @@ fn apply_version(
         46 => v46_upgrade_request_ids(conn),
         47 => v47_upgrade_task_plugins_captcha(conn),
         48 => conn.execute_batch(include_str!("schema_summary_speed_index.sql")),
+        49 => v49_upgrade_request_clear_flags(conn),
+        50 => v50_upgrade_request_client_ip(conn),
         _ => Ok(()),
     }
 }
@@ -1295,6 +1301,46 @@ fn migrate_v22(conn: &Connection) -> rusqlite::Result<()> {
     )?;
     if kv_exists > 0 {
         reset_model_refresh_cooldown(conn)?;
+    }
+    Ok(())
+}
+
+/// 版本 50：为 `requests` 补齐 `client_ip` 列，记录直连客户端 IP（用于日志与报表排查）。
+fn v50_upgrade_request_client_ip(conn: &Connection) -> rusqlite::Result<()> {
+    let has_col: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('requests') WHERE name = 'client_ip'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_col == 0 {
+        conn.execute_batch(
+            "ALTER TABLE requests ADD COLUMN client_ip TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
+    Ok(())
+}
+
+/// 版本 49：为 `requests` 增加 `log_cleared` 与 `stats_cleared` 列，支持请求日志与报表独立清理。
+fn v49_upgrade_request_clear_flags(conn: &Connection) -> rusqlite::Result<()> {
+    let has_log_cleared: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('requests') WHERE name = 'log_cleared'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_log_cleared == 0 {
+        conn.execute_batch(
+            "ALTER TABLE requests ADD COLUMN log_cleared INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    let has_stats_cleared: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('requests') WHERE name = 'stats_cleared'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_stats_cleared == 0 {
+        conn.execute_batch(
+            "ALTER TABLE requests ADD COLUMN stats_cleared INTEGER NOT NULL DEFAULT 0;",
+        )?;
     }
     Ok(())
 }

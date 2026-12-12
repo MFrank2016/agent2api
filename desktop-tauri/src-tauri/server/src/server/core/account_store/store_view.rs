@@ -634,9 +634,14 @@ impl AccountStore {
                 }
                 fields.insert("checkinAt".to_string(), Value::from(record.checkin_at()));
                 fields.insert(
+                    "checkinEnabled".to_string(),
+                    Value::Bool(record.checkin_enabled()),
+                );
+                fields.insert(
                     "checkedInToday".to_string(),
                     Value::Bool(super::checkin_state::completed(record)),
                 );
+
                 fields.insert(
                     "dailyCheckin".to_string(),
                     super::checkin_state::doubao_status(record)

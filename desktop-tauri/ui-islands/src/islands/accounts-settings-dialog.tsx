@@ -95,6 +95,7 @@ import {
   SettingGroup,
   type ProviderSettings,
 } from "./accounts-settings-fields";
+import { AccountsCredentialReveal } from "./accounts-credential-reveal";
 import {
   extraBodyEqual,
   formatExtraBodyDraft,
@@ -1006,9 +1007,12 @@ export function AccountSettingsDialog({
   const supportsAccountVerification = verificationProviders.includes(
     providerOf(target),
   );
+  // 凭证查看只对后端托管凭据的本机账号开放（桌面端账号的凭据在客户端本地）
+  const canRevealCredentials = target.desktop !== true;
   const concDefault =
     Number(providerFeatures(providerOf(target)).concurrencyDefault) || 0;
   const hasCredentialPane =
+    canRevealCredentials ||
     isCatpaw ||
     isCustomAccount ||
     supportsPlanChannel(target) ||
@@ -1461,6 +1465,12 @@ export function AccountSettingsDialog({
                             disabled={interactionBusy}
                           />
                         </SettingGroup>
+                      ) : null}
+                      {canRevealCredentials ? (
+                        <AccountsCredentialReveal
+                          accountId={target.id}
+                          disabled={interactionBusy}
+                        />
                       ) : null}
                       {provider ? (
                         <div className="acct-dlg-related">

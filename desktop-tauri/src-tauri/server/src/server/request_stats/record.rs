@@ -426,6 +426,15 @@ pub struct AttemptDetail {
     /// 并发请求单路结果（"winner" / "cancelled" / "failed"）
     #[serde(rename = "parallelOutcome", default, skip_serializing_if = "Option::is_none")]
     pub parallel_outcome: Option<String>,
+    /// 这一轮实际使用的出口代理模式（"direct" / "global" / "account"）
+    #[serde(rename = "proxyMode", default, skip_serializing_if = "Option::is_none")]
+    pub proxy_mode: Option<String>,
+    /// 这一轮实际使用的出口代理名称
+    #[serde(rename = "proxyLabel", default, skip_serializing_if = "Option::is_none")]
+    pub proxy_label: Option<String>,
+    /// 这一轮实际使用的出口代理地址（脱敏，不含账号密码）
+    #[serde(rename = "proxyAddr", default, skip_serializing_if = "Option::is_none")]
+    pub proxy_addr: Option<String>,
 }
 
 /// 一次尝试内部的退避重试（存储契约，与采集侧同形各自定义）。
@@ -812,6 +821,9 @@ impl NewRequestEntry {
                     error_policy: item.error_policy,
                     parallel_batch: item.parallel_batch.filter(|text| !text.trim().is_empty()),
                     parallel_outcome: item.parallel_outcome.filter(|text| !text.trim().is_empty()),
+                    proxy_mode: item.proxy_mode.filter(|text| !text.trim().is_empty()),
+                    proxy_label: item.proxy_label.filter(|text| !text.trim().is_empty()),
+                    proxy_addr: item.proxy_addr.filter(|text| !text.trim().is_empty()),
                 })
                 .collect(),
             sensitive_hits: self
@@ -1322,6 +1334,8 @@ pub struct RequestQuery {
     pub provider: Option<String>,
     /// Some("") 精确匹配未记录客户端，None 不过滤。
     pub client: Option<String>,
+    /// 精确匹配客户端 IP（`client_ip` 列）；None 不过滤。
+    pub client_ip: Option<String>,
     /// key:<id> / env / none / unknown，与报表的 filterValue 同口径。
     pub api_key: Option<String>,
     pub production_only: bool,
@@ -1399,6 +1413,7 @@ pub(super) struct RequestListRow {
     pub decode_status: String,
     pub downstream_request_id: String,
     pub upstream_request_id: String,
+    pub client_ip: String,
 }
 
 #[cfg(test)]

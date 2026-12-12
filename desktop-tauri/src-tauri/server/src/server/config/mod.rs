@@ -2253,6 +2253,13 @@ pub fn set_routing(patch: RoutingPatch) -> bool {
                 &mut next.breaker_enabled,
             );
         }
+        if let Some(enabled) = patch.provider_prefixed_models {
+            write_bool(
+                KEY_ROUTING_PROVIDER_PREFIXED_MODELS,
+                enabled,
+                &mut next.provider_prefixed_models,
+            );
+        }
         if let Some(count) = patch.breaker_threshold {
             config.raw.insert(
                 KEY_ROUTING_BREAKER_THRESHOLD.to_string(),

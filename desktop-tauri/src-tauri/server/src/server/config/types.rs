@@ -1272,6 +1272,8 @@ pub const KEY_ROUTING_BREAKER_THRESHOLD: &str = "routingBreakerThreshold";
 pub const KEY_ROUTING_BREAKER_TIMEOUT: &str = "routingBreakerTimeoutSeconds";
 /// 恢复阈值：熔断放行后要连续成功几次才算恢复（`routingBreakerSuccessThreshold`）
 pub const KEY_ROUTING_BREAKER_SUCCESS: &str = "routingBreakerSuccessThreshold";
+/// 供应商前缀模型名定向路由开关（`providerPrefixedModels`，默认关）
+pub const KEY_ROUTING_PROVIDER_PREFIXED_MODELS: &str = "providerPrefixedModels";
 
 /// **配额分类的 rest 影子模式**（`routingShadowQuotaKind`，**默认开**）。
 ///
@@ -1404,6 +1406,7 @@ pub struct RoutingSettings {
     /// 配额分类的 rest 影子模式（[`KEY_ROUTING_SHADOW_QUOTA_KIND`]）：开 = 只落
     /// `rateLimits`、不写新的账号级 / 模型级 rest；关 = 按分类改变选路状态。
     pub shadow_quota_kind: bool,
+    pub provider_prefixed_models: bool,
 }
 
 impl Default for RoutingSettings {
@@ -1420,6 +1423,7 @@ impl Default for RoutingSettings {
             breaker_success_threshold: 2,
             // 影子模式默认开：升级不新增内存 rest（理由见键的说明）。
             shadow_quota_kind: true,
+            provider_prefixed_models: false,
         }
     }
 }
@@ -1438,6 +1442,7 @@ pub struct RoutingPatch {
     pub breaker_success_threshold: Option<i64>,
     /// 影子模式开关（`None` = 该项不动）
     pub shadow_quota_kind: Option<bool>,
+    pub provider_prefixed_models: Option<bool>,
 }
 
 // ─── 长度截断的自动续写（autoContinue / autoContinueMaxRounds）─────────

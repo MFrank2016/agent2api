@@ -21,7 +21,7 @@ services:
     image: agent2api:local
     container_name: agent2api
     restart: unless-stopped
-    user: "65532:65532"  # [安全巡检] 非 root 运行；./data 已 chown 65532
+    user: "65532:65532" # [安全巡检] 非 root 运行；./data 已 chown 65532
     security_opt:
       - no-new-privileges:true
     # 运行时内存上限：网关是轻量 Rust 服务，1G 足够；防止异常请求/内存泄漏把宿主吃爆
@@ -34,8 +34,9 @@ services:
       # 只绑本机回环：公网入口统一走 Caddy（agent2api.061995.xyz），不直接暴露 3065
       - "127.0.0.1:3065:3065"
     environment:
-      # 容器时区：日志与报表按本地日期切天；默认 UTC 会让东八区用户的「今天」窗口偏移 8 小时
-      TZ: Asia/Shanghai
+      # 报表 / 请求日志按天切分用的时区（chrono::Local 读 TZ）。默认北京时间，
+      # 海外部署可用 TZ=UTC 等覆盖。
+      TZ: ${TZ:-Asia/Shanghai}
       # 面板管理员：可选。不设时走登录页注册（首次打开面板即提示）；
       # 无人值守 / IaC 部署才需要在这里预置（密码明文填，启动时自动
       # 转 bcrypt 哈希，库里只存哈希）。

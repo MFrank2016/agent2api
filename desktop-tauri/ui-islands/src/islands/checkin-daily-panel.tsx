@@ -1,10 +1,11 @@
 import * as React from "react";
-import { Badge, Button, Spinner } from "@ui";
+import { Badge, Button, Spinner, Switch } from "@ui";
 import {
   fetchTravel,
   runTravel,
   signSingle,
   store,
+  toggleAccountCheckinEnabled,
   travelOf,
 } from "./checkin-store";
 import {
@@ -107,6 +108,15 @@ export function AccountLine({
             : t("从未签到")}
         </span>
         <StatusBadge status={status} />
+        <Switch
+          checked={account.checkinEnabled !== false}
+          disabled={store.saving}
+          aria-label={t("{name}参与签到开关", { name: account.name })}
+          title={t("关闭后跳过定时与全部签到，仍可手动单签")}
+          onCheckedChange={(checked) =>
+            void toggleAccountCheckinEnabled(account.id, checked)
+          }
+        />
         <span className="flex shrink-0 items-center gap-0.5">
           {dailyActivity ? (
             <>

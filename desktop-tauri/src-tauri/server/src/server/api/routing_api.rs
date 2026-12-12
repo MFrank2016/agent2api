@@ -69,10 +69,11 @@ pub async fn put_routing(State(state): State<ServerState>, body: Bytes) -> Respo
             let Some(mapped) = legacy_strategy(text) else {
                 return errors::management_error(400, format!("未知的路由策略「{text}」"));
             };
-            object.insert(
-                config::KEY_ROUTING_STRATEGY_DEFAULT.to_string(),
-                Value::String(mapped.as_str().to_string()),
-            );
+            // 显式对象形态优先：只写 legacy 字符串时补上 `default`，
+            // 请求体已带 `default` 时不得被字符串形态覆盖。
+            object
+                .entry(config::KEY_ROUTING_STRATEGY_DEFAULT.to_string())
+                .or_insert_with(|| Value::String(mapped.as_str().to_string()));
         }
     }
     let previous_sticky = config::routing_settings().sticky;
@@ -141,6 +142,7 @@ pub(crate) fn routing_json(settings: config::RoutingSettings) -> Value {
         config::KEY_ROUTING_BREAKER_TIMEOUT: settings.breaker_timeout_seconds,
         config::KEY_ROUTING_BREAKER_SUCCESS: settings.breaker_success_threshold,
         config::KEY_ROUTING_SHADOW_QUOTA_KIND: settings.shadow_quota_kind,
+        config::KEY_ROUTING_PROVIDER_PREFIXED_MODELS: settings.provider_prefixed_models,
     })
 }
 

@@ -403,11 +403,12 @@ const BRIDGE_JS: &str = r#"
     getTitleRoutes: () => call('GET', '/api/models/title-routes'),
     saveTitleRoutes: payload => call('PUT', '/api/models/title-routes', payload),
     setModelState: payload => call('POST', '/api/models/state', payload),
-    addModelMapping: (alias, target, provider, reasoning, enabled, create) => call('POST', '/api/models/mappings', {
+    addModelMapping: (alias, target, provider, reasoning, enabled, create, ownedBy) => call('POST', '/api/models/mappings', {
       alias, target, provider,
       ...(reasoning === undefined ? {} : { reasoning }),
       ...(enabled === undefined ? {} : { enabled }),
       ...(create === undefined ? {} : { create }),
+      ...(ownedBy === undefined ? {} : { ownedBy }),
     }),
     removeModelMapping: (alias, target, provider) => call('POST', '/api/models/mappings/remove', { alias, target, provider }),
     // 自定义模型（手动登记上游目录里没有的模型）。「移除」而不是「隐藏」——
@@ -472,6 +473,9 @@ const BRIDGE_JS: &str = r#"
     clearRateLimits: (id, model, includeProvider) =>
       call('POST', '/api/accounts/' + encodeURIComponent(id) + '/rate-limits/clear',
         model ? { model } : { includeProvider: includeProvider === true }),
+    // 按需查看单账号明文凭证（高敏操作，需二次确认/密码校验）
+    revealAccountCredentials: (id, payload) =>
+      call('POST', '/api/accounts/' + encodeURIComponent(id) + '/reveal-credentials', payload || {}),
     // ── 账号路由（策略 / 粘性 / 退避 / 垫底 / 熔断 + 队列可见化）──
     getRoutingErrors: () => call('GET', '/api/routing/errors'),
     saveRoutingErrors: payload => call('PUT', '/api/routing/errors', payload),
@@ -641,7 +645,11 @@ const BRIDGE_JS: &str = r#"
     // 逐账号活跃连接数 `{counts: {id: n}}`（只含非零项，缺失即 0）。
     // 账号页「连接数」列 2 秒轮询它 —— 后端是进程内计数，这条请求很轻。
     getAccountConnections: () => call('GET', '/api/accounts/connections'),
-    checkinAllAccounts: id => call('POST', '/api/accounts/checkin', id ? { id } : {}),
+    checkinAllAccounts: arg => call(
+      'POST',
+      '/api/accounts/checkin',
+      typeof arg === 'string' ? { id: arg } : (arg && typeof arg === 'object' ? arg : {}),
+    ),
     getCampaignRewards: id =>
       call('GET', '/api/accounts/' + encodeURIComponent(String(id || '')) + '/campaigns'),
     claimCampaignReward: (id, campaignId) =>

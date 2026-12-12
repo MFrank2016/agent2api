@@ -154,6 +154,18 @@ fn pool_references(
                 .cloned()
                 .or_else(|| account.get("name").cloned())
                 .unwrap_or(Value::Null),
+            "provider": account
+                .get("provider")
+                .filter(|value| value.as_str().is_some_and(|text| !text.is_empty()))
+                .cloned()
+                .unwrap_or(Value::Null),
+            "providerLabel": account
+                .get("provider")
+                .and_then(Value::as_str)
+                .map(crate::server::core::providers::label_of)
+                .filter(|label| !label.is_empty())
+                .map(Value::String)
+                .unwrap_or(Value::Null),
             "enabled": account.get("enabled").cloned().unwrap_or(Value::Bool(true)),
         }));
     }

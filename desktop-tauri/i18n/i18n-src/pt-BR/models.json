@@ -339,6 +339,8 @@
   "已停用模型 {id}": "Modelo {id} desativado",
   "已删除 {n} 条未挂载映射": "{n} mapeamentos não vinculados excluídos",
   "已刷新": "Atualizado",
+  "已发出，等待上游出图…": "Enviado, aguardando a imagem do upstream…",
+  "已发出，等待上游首帧…": "— requisição enviada, aguardando o primeiro frame do upstream…",
   "已启用": "Ativados",
   "已启用 {id}": "{id} ativado",
   "已启用 {name}，其他同名绑定已自动关闭": "{name} ativado. Os outros vínculos com o mesmo nome foram desativados automaticamente.",
@@ -369,6 +371,7 @@
   "开始指纹检测": "Iniciar verificação",
   "开始测试": "Iniciar teste",
   "异常/失败": "erros/falhas",
+  "归属厂商（owned_by，可选）": "Proprietário (owned_by, opcional)",
   "当前分组下没有模型": "Nenhum modelo neste grupo",
   "当前处于高峰时段 (2×)": "Horário de pico ativo (2×)",
   "当前对外绑定": "Vínculos ativos",
@@ -642,6 +645,7 @@
   "留空用默认文本，系统会自动附带是非题与分类选择题测试决策评估与协议互转": "Deixe em branco para usar o texto padrão; perguntas de predicado e escolha serão anexadas para testar avaliação de decisão e conversão de protocolo",
   "留空用默认查询，系统会自动附带两条对比文档测试重排打分": "Deixe em branco para usar a consulta padrão; o sistema adiciona automaticamente dois documentos de comparação para testar a pontuação do rerank",
   "留空用默认问候「你好」": "Se vazio, usa a saudação padrão “Olá”",
+  "留空自动识别（如 openai、anthropic）": "Deixe em branco para detecção automática (ex.: openai, anthropic)",
   "疑似替换": "Suspeita de substituição",
   "疑似非模型": "Padrão não-modelo",
   "的模型合集：每家的清单互相独立，别名也只在自己那家内生效；要改名称 / 协议 / Base URL，到账号页该家账号的「设置」→ 提供商一栏。": " coleção de modelos: a lista de cada provedor é independente e os apelidos só valem dentro do próprio provedor; para mudar nome / protocolo / Base URL, vá à conta desse provedor na página de Contas → \"Configurações\" → seção do provedor.",
@@ -891,7 +895,5 @@
   "：": ":",
   "：这里的模型不会出现在其他家，别名也只在这一家内生效。改名称 / 协议 / Base URL 在账号页该家账号的「设置」→ 提供商一栏；整家不要了，鼠标移到左栏这家上点 × 删除（连同名下账号）。": ": os modelos daqui não aparecem em outros provedores e os aliases só valem dentro deste. Para alterar nome / protocolo / Base URL, use “Configurações” → campo do provedor nas contas desta família, na página de contas; se não quiser mais o provedor inteiro, passe o mouse sobre ele na barra lateral esquerda e clique em × para excluir (junto com as contas dele).",
   "；其中 {keys} 由 models.dev 补齐": "; {keys} preenchido(s) pelo models.dev",
-  "；首个失败：{error}": "; primeira falha: {error}",
-  "已发出，等待上游出图…": "Enviado, aguardando a imagem do upstream…",
-  "已发出，等待上游首帧…": "— requisição enviada, aguardando o primeiro frame do upstream…"
+  "；首个失败：{error}": "; primeira falha: {error}"
 }

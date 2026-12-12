@@ -437,6 +437,19 @@ export type AccountsBridge = {
     model?: string | null,
     includeProvider?: boolean,
   ): Promise<unknown>;
+  revealAccountCredentials?(
+    id: string,
+    payload: { probe?: boolean; password?: string; confirm?: boolean },
+  ): Promise<
+    | {
+        requiresPassword?: boolean;
+        id?: string;
+        provider?: string;
+        fields?: Array<{ key: string; label: string; value: string }>;
+      }
+    | null
+    | undefined
+  >;
   /**
    * 账号路由（策略 / 粘性 / 退避 / 垫底 / 熔断）与候选队列可见化。
    * `setRoutingConfig` 收**部分**补丁、返回生效后的全量值（与 /api/timeouts
@@ -612,9 +625,11 @@ export function poolItemAddress(item: PoolItem): string {
 
 export function poolItemLabel(item: PoolItem): string {
   const name = item.name || item.id;
+  const usedCount = item.usedBy?.length ?? 0;
   const parts = [
     item.source === "clash" ? "EasyClash" : "",
     item.resolveError ? t("解析失败") : poolItemAddress(item),
+    usedCount > 0 ? t("{n} 个账号在用", { n: usedCount }) : "",
     item.enabled === false ? t("已禁用") : "",
   ].filter(Boolean);
   return parts.length

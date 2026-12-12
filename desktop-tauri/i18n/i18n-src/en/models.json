@@ -339,6 +339,8 @@
   "已停用模型 {id}": "Model {id} disabled",
   "已删除 {n} 条未挂载映射": "Deleted {n} unattached mappings",
   "已刷新": "Refreshed",
+  "已发出，等待上游出图…": "Sent, waiting for upstream image…",
+  "已发出，等待上游首帧…": "'s request has been sent; waiting for the upstream's first frame…",
   "已启用": "Enabled",
   "已启用 {id}": "Enabled {id}",
   "已启用 {name}，其他同名绑定已自动关闭": "Enabled {name}. Other bindings with the same name were disabled automatically.",
@@ -369,6 +371,7 @@
   "开始指纹检测": "Start fingerprint check",
   "开始测试": "Start test",
   "异常/失败": "errors/failed",
+  "归属厂商（owned_by，可选）": "Owner (owned_by, optional)",
   "当前分组下没有模型": "No models in this group",
   "当前处于高峰时段 (2×)": "Peak hours active (2×)",
   "当前对外绑定": "Active bindings",
@@ -642,6 +645,7 @@
   "留空用默认文本，系统会自动附带是非题与分类选择题测试决策评估与协议互转": "Leave blank to use default text; the gateway automatically attaches predicate and choice questions to test decision evaluation and protocol translation",
   "留空用默认查询，系统会自动附带两条对比文档测试重排打分": "Leave blank to use the default query; the system automatically adds two comparison documents to test rerank scoring",
   "留空用默认问候「你好」": "Leave empty to use the default greeting “Hello”",
+  "留空自动识别（如 openai、anthropic）": "Leave blank for auto-detect (e.g. openai, anthropic)",
   "疑似替换": "Likely substituted",
   "疑似非模型": "Non-model pattern",
   "的模型合集：每家的清单互相独立，别名也只在自己那家内生效；要改名称 / 协议 / Base URL，到账号页该家账号的「设置」→ 提供商一栏。": "'s model collection: each provider's list is independent, and aliases only take effect within their own provider; to change the name / protocol / Base URL, go to that provider's account on the Accounts page → \"Settings\" → provider section.",
@@ -891,7 +895,5 @@
   "：": ": ",
   "：这里的模型不会出现在其他家，别名也只在这一家内生效。改名称 / 协议 / Base URL 在账号页该家账号的「设置」→ 提供商一栏；整家不要了，鼠标移到左栏这家上点 × 删除（连同名下账号）。": ": the models here won't appear under other providers, and aliases take effect only within this provider. To change the name / protocol / Base URL, use the “Settings” → Provider section of this provider's account on the Accounts page; to remove the whole provider, hover over it in the left rail and click × to delete it (along with its accounts).",
   "；其中 {keys} 由 models.dev 补齐": "; {keys} filled in by models.dev",
-  "；首个失败：{error}": "; first failure: {error}",
-  "已发出，等待上游出图…": "Sent, waiting for upstream image…",
-  "已发出，等待上游首帧…": "'s request has been sent; waiting for the upstream's first frame…"
+  "；首个失败：{error}": "; first failure: {error}"
 }
