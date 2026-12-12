@@ -24,8 +24,9 @@ services:
     user: "65532:65532" # [安全巡检] 非 root 运行；./data 已 chown 65532
     security_opt:
       - no-new-privileges:true
-    # 运行时内存上限：网关是轻量 Rust 服务，1G 足够；防止异常请求/内存泄漏把宿主吃爆
-    mem_limit: 1g
+    # 运行时内存上限：网关是轻量 Rust 服务，但高流量下插件与各提供商缓存会涨到 2G 附近；
+    # 3G 留出余量，同时防止异常请求/内存泄漏把宿主吃爆
+    mem_limit: 3g
     # 优雅停机的宽限。进程内的关停预算是 55 秒（停 HTTP → 等在途请求、SSE 长连接、
     # 插件与统计落盘），而 `docker stop` / `compose down` 默认只给 10 秒就 SIGKILL。
     # 给到 65 秒，容器形态的优雅停机才真正成立。
