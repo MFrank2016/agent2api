@@ -1,0 +1,29 @@
+title = "agent2api gitleaks baseline"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "历史测试夹具/文档示例与构建产物，非真实凭据；源码与新增提交仍全量扫描"
+paths = [
+  '''desktop\-tauri/src\-tauri/h1\.txt''',
+  '''desktop\-tauri/src\-tauri/server/src/server/core/debug_traffic/redact\.rs''',
+  '''desktop\-tauri/src\-tauri/server/src/server/core/plugin_host/wasm/antigravity_acp/profile\.rs''',
+  '''desktop\-tauri/src\-tauri/server/src/server/core/privacy/tests\.rs''',
+  '''desktop\-tauri/src\-tauri/server/src/server/core/providers/chatglm/credentials\.rs''',
+  '''desktop\-tauri/src\-tauri/server/src/server/core/providers/codearts/redact\.rs''',
+  '''desktop\-tauri/src\-tauri/server/src/server/core/providers/codearts/signer_vectors\.json''',
+  '''desktop\-tauri/src\-tauri/server/src/server/core/providers/codex_subscription/images\.rs''',
+  '''desktop\-tauri/src\-tauri/server/src/server/core/providers/codex_subscription/request\.rs''',
+  '''desktop\-tauri/src\-tauri/server/src/server/core/providers/officeace/signer_vectors\.json''',
+  '''desktop\-tauri/src\-tauri/server/src/server/core/providers/trae/credentials\.rs''',
+  '''desktop\-tauri/src\-tauri/server/src/server/core/providers/trae/device\.rs''',
+  '''desktop\-tauri/src\-tauri/src/remote/client_agents\.rs''',
+  '''desktop\-tauri/src\-tauri/src/server/core/providers/cline/credentials\.rs''',
+  '''desktop\-tauri/ui\-shared/docs\-api\-examples\.ts''',
+  '''desktop\-tauri/ui/islands/ui\.js''',
+  '''desktop\-tauri/ui/m/mobile\.js''',
+  '''docs/superpowers/plans/2026\-10\-26\-acceptance\-matrix\.md''',
+  '''docs/superpowers/plans/2026\-10\-26\-upgrade\-rollback\-report\.md''',
+  '''tests/http\-test\.mjs''',
+]
