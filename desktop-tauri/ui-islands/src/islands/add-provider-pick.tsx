@@ -37,7 +37,6 @@ import {
   providerSiteLabel,
 } from "./add-provider-metadata";
 import { useProviderIcon } from "./provider-icon";
-import { WORKBUDDY_PROVIDER } from "./add-account-constants";
 import { DIALOG_SEG_CLASS } from "./dialog-segmented";
 import { AddGroup } from "./add-account-kit";
 import { t } from "../i18n";
@@ -400,12 +399,12 @@ export function PickStep({
 }: PickStepProps): React.ReactElement {
   const ads = useAdvertisements();
   const catalog = React.useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const account of shared().wbApp?.getState?.()?.accounts?.accounts ||
-      []) {
-      const provider = account.provider || WORKBUDDY_PROVIDER;
-      counts.set(provider, (counts.get(provider) || 0) + 1);
-    }
+    // 每家账号数：/api/session 已不下发账号数组，这里直接用摘要里的 count
+    const counts = new Map<string, number>(
+      (shared().wbApp?.getState?.()?.accounts?.providers || []).map(
+        (item) => [String(item.id || ""), item.count ?? 0] as const,
+      ),
+    );
     const runtime = shared().wbProviders?.all?.() || [];
     return new Map(
       GROUPED_TYPES.map((type) => [

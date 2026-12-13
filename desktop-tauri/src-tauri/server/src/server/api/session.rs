@@ -50,7 +50,7 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
     let plugin_startup = crate::server::core::plugin_host::startup::snapshot();
     // 可见账号与路由页预演共用同一份快照，插件未就绪的账号不参与。
     let index_only = query.get("accounts").is_some_and(|value| value == "index");
-    let accounts = if index_only { crate::server::core::blocking::in_place(|| crate::server::core::accounts_list::summary(state.store())) }
+    let accounts = if index_only { crate::server::core::blocking::in_place(|| crate::server::core::accounts_list::summary_meta(state.store())) }
         else { state.store().list_visible_accounts() };
     let route_accounts = if index_only {
         let cached = state.store().routing_snapshot();

@@ -52,11 +52,11 @@
   /** unix 秒 → 本地可读时间（后端给的一律是秒，不是毫秒） */
   function formatTime(seconds) {
     const value = Number(seconds);
-    if (!Number.isFinite(value) || value <= 0) return '';
+    if (!Number.isFinite(value) || value <= 0) return "";
     try {
       return new Date(value * 1000).toLocaleString();
     } catch {
-      return '';
+      return "";
     }
   }
 
@@ -69,106 +69,188 @@
    */
   async function preview(accountId) {
     const api = bridge();
-    const id = String(accountId || '');
-    if (!id) throw new Error(wbI18n.t('账号信息不完整，请刷新后重试'));
-    if (!api?.zcodeClaimPreview) throw new Error(wbI18n.t('当前环境不支持领取（桥接方法缺失）'));
+    const id = String(accountId || "");
+    if (!id) throw new Error(wbI18n.t("账号信息不完整，请刷新后重试"));
+    if (!api?.zcodeClaimPreview)
+      throw new Error(wbI18n.t("当前环境不支持领取（桥接方法缺失）"));
     return api.zcodeClaimPreview(id);
   }
 
-  const validProvider = value => value === 'zcode' || value === 'zcode-intl';
-  const validText = value => typeof value === 'string' && value.trim() && !/[\u0000-\u001f\u007f]/.test(value);
+  const validProvider = (value) => value === "zcode" || value === "zcode-intl";
+  const validText = (value) =>
+    typeof value === "string" &&
+    value.trim() &&
+    !/[\u0000-\u001f\u007f]/.test(value);
   const manual = new Set();
   let generation = 0;
 
   function bindingOf(config, accountId) {
-    if (!config || typeof config !== 'object' || Array.isArray(config) || typeof config.enabled !== 'boolean') throw new Error('invalid_claim_config');
-    if (config.enabled && (!validText(config.prefix) || !validText(config.sceneId) || !validText(config.region))) throw new Error('invalid_claim_config');
-    if (!['provider', 'accountId', 'configId', 'engine'].some(key => Object.prototype.hasOwnProperty.call(config, key))) return null;
-    if (!validProvider(config.provider) || config.accountId !== accountId || !validText(config.configId)
-      || (config.enabled ? config.engine !== 'aliyun' : !['none', 'aliyun'].includes(config.engine))) throw new Error('invalid_claim_binding');
+    if (
+      !config ||
+      typeof config !== "object" ||
+      Array.isArray(config) ||
+      typeof config.enabled !== "boolean"
+    )
+      throw new Error("invalid_claim_config");
+    if (
+      config.enabled &&
+      (!validText(config.prefix) ||
+        !validText(config.sceneId) ||
+        !validText(config.region))
+    )
+      throw new Error("invalid_claim_config");
+    if (
+      !["provider", "accountId", "configId", "engine"].some((key) =>
+        Object.prototype.hasOwnProperty.call(config, key),
+      )
+    )
+      return null;
+    if (
+      !validProvider(config.provider) ||
+      config.accountId !== accountId ||
+      !validText(config.configId) ||
+      (config.enabled
+        ? config.engine !== "aliyun"
+        : !["none", "aliyun"].includes(config.engine))
+    )
+      throw new Error("invalid_claim_binding");
     return { provider: config.provider, accountId, configId: config.configId };
   }
 
   // 只在已明确指定账号与套餐的用户操作中启动，不缓存验证结果或重试领取。
   async function claim(accountId, planId, signal, onPhase) {
     const api = bridge();
-    const id = String(accountId || '');
-    const target = String(planId || '');
+    const id = String(accountId || "");
+    const target = String(planId || "");
     if (!validText(id) || !validText(target)) {
-      window.wbApp?.toast(wbI18n.t('账号或套餐信息不完整，请刷新后重试'), 'warn');
+      window.wbApp?.toast(
+        wbI18n.t("账号或套餐信息不完整，请刷新后重试"),
+        "warn",
+      );
       return null;
     }
     if (!api?.zcodeClaimCaptchaConfig || !api?.zcodeClaim) {
-      window.wbApp?.toast(wbI18n.t('当前环境不支持领取（桥接方法缺失）'), 'warn');
+      window.wbApp?.toast(
+        wbI18n.t("当前环境不支持领取（桥接方法缺失）"),
+        "warn",
+      );
       return null;
     }
     const controller = new AbortController();
-    const flow = { api, controller, epoch: generation, origin: window.location.origin };
-    const initialAccounts = window.wbApp?.getState?.()?.accounts?.accounts;
-    const initial = Array.isArray(initialAccounts) ? initialAccounts.find(account => account.id === id) : null;
+    const flow = {
+      api,
+      controller,
+      epoch: generation,
+      origin: window.location.origin,
+    };
+    await window.wbProviders?.ready?.();
+    const initialAccounts = window.wbProviders?.indexAccounts?.() || [];
+    const initial = initialAccounts.find((account) => account.id === id);
     let provider = initial?.provider;
     let submitted = false;
     manual.add(flow);
     const cancel = () => controller.abort();
     const guard = () => {
-      if (signal?.aborted || flow.epoch !== generation || flow.api !== bridge() || flow.origin !== window.location.origin) { cancel(); return; }
-      const accounts = window.wbApp?.getState?.()?.accounts?.accounts;
-      if (!Array.isArray(accounts)) { cancel(); return; }
-      const account = accounts.find(item => item.id === id);
-      if (!account || account.available === false || !validProvider(account.provider)
-        || provider !== undefined && provider !== account.provider) cancel();
+      if (
+        signal?.aborted ||
+        flow.epoch !== generation ||
+        flow.api !== bridge() ||
+        flow.origin !== window.location.origin
+      ) {
+        cancel();
+        return;
+      }
+      const accounts = window.wbProviders?.indexAccounts?.() || [];
+      const account = accounts.find((item) => item.id === id);
+      if (
+        !account ||
+        account.available === false ||
+        !validProvider(account.provider) ||
+        (provider !== undefined && provider !== account.provider)
+      )
+        cancel();
       else provider = account.provider;
     };
-    const requireCurrent = () => { guard(); if (controller.signal.aborted) throw new DOMException('请求已取消', 'AbortError'); };
-    const phase = value => { requireCurrent(); onPhase?.(value); };
-    signal?.addEventListener('abort', cancel, { once: true });
+    const requireCurrent = () => {
+      guard();
+      if (controller.signal.aborted)
+        throw new DOMException("请求已取消", "AbortError");
+    };
+    const phase = (value) => {
+      requireCurrent();
+      onPhase?.(value);
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
     const unsubscribe = window.wbApp?.subscribeRefresh?.(guard);
     try {
       requireCurrent();
-      phase('preparing');
-      const config = Object.freeze({ ...await api.zcodeClaimCaptchaConfig(id) });
+      phase("preparing");
+      const config = Object.freeze({
+        ...(await api.zcodeClaimCaptchaConfig(id)),
+      });
       requireCurrent();
       const binding = bindingOf(config, id);
-      if (binding && provider !== undefined && provider !== binding.provider) throw new Error('claim_provider_changed');
+      if (binding && provider !== undefined && provider !== binding.provider)
+        throw new Error("claim_provider_changed");
       if (binding) provider = binding.provider;
-      let param = '';
+      let param = "";
       if (config.enabled) {
         const captcha = window.wbAliyunCaptcha;
-        if (!captcha?.requestToken) throw new Error('captcha_unavailable');
-        const token = await captcha.requestToken(config, controller.signal, { onPhase: phase });
+        if (!captcha?.requestToken) throw new Error("captcha_unavailable");
+        const token = await captcha.requestToken(config, controller.signal, {
+          onPhase: phase,
+        });
         requireCurrent();
-        if (!validText(token?.param)) throw new Error('invalid_captcha_token');
+        if (!validText(token?.param)) throw new Error("invalid_captcha_token");
         param = token.param;
       }
       requireCurrent();
-      phase('submitting');
+      phase("submitting");
       submitted = true;
       const result = binding
-        ? await api.zcodeClaim(id, { ...binding, planId: target, captchaVerifyParam: param, captchaRegion: config.region || '' })
-        : await api.zcodeClaim(id, target, param, config.region || '');
+        ? await api.zcodeClaim(id, {
+            ...binding,
+            planId: target,
+            captchaVerifyParam: param,
+            captchaRegion: config.region || "",
+          })
+        : await api.zcodeClaim(id, target, param, config.region || "");
       requireCurrent();
-      if (!result || typeof result.ok !== 'boolean' || result.planId && result.planId !== target) throw new Error('claim_result_unconfirmed');
+      if (
+        !result ||
+        typeof result.ok !== "boolean" ||
+        (result.planId && result.planId !== target)
+      )
+        throw new Error("claim_result_unconfirmed");
       return reportOutcome(result);
     } catch (error) {
       guard();
-      const cancelled = controller.signal.aborted || ['AbortError', 'CaptchaCancelledError'].includes(error?.name);
-      if (flow.epoch !== generation || flow.api !== bridge() || flow.origin !== window.location.origin) return null;
+      const cancelled =
+        controller.signal.aborted ||
+        ["AbortError", "CaptchaCancelledError"].includes(error?.name);
+      if (
+        flow.epoch !== generation ||
+        flow.api !== bridge() ||
+        flow.origin !== window.location.origin
+      )
+        return null;
       if (cancelled && !submitted) {
-        window.wbApp?.toast(wbI18n.t('已取消领取'));
+        window.wbApp?.toast(wbI18n.t("已取消领取"));
         return null;
       }
-      const message = submitted ? wbI18n.t('领取提交结果未确认，请查看签到记录，勿重复领取')
-        : wbI18n.t('领取验证未完成，请刷新套餐配置后重试');
-      window.wbApp?.toast(message, 'warn');
+      const message = submitted
+        ? wbI18n.t("领取提交结果未确认，请查看签到记录，勿重复领取")
+        : wbI18n.t("领取验证未完成，请刷新套餐配置后重试");
+      window.wbApp?.toast(message, "warn");
       return null;
     } finally {
       manual.delete(flow);
-      signal?.removeEventListener('abort', cancel);
+      signal?.removeEventListener("abort", cancel);
       unsubscribe?.();
     }
   }
 
-  window.addEventListener('pagehide', () => {
+  window.addEventListener("pagehide", () => {
     generation++;
     for (const flow of manual) flow.controller.abort();
   });
@@ -185,28 +267,35 @@
     if (result.ok) {
       const window_ = [formatTime(result.startsAt), formatTime(result.endsAt)]
         .filter(Boolean)
-        .join(' → ');
+        .join(" → ");
       window.wbApp.toast(
-        wbI18n.t('✅ 领取成功：{planId}{period}', {
-          planId: result.planId || '',
+        wbI18n.t("✅ 领取成功：{planId}{period}", {
+          planId: result.planId || "",
           // 括起来的是**上游给的这段有效期**，别省掉「有效期」三个字：这个时刻来自
           // 领取接口的 starts_at，与「什么时候开始生效」不是一回事（活动套餐常常
           // 先领、当晚 23:00 才生效，那个时间在账号页的「套餐明细」里，按权益的
           // effective_at 显示）。少了这三个字会被读成「现在生效了」。
-          period: window_ ? wbI18n.t('（有效期 {window}）', { window: window_ }) : '',
+          period: window_
+            ? wbI18n.t("（有效期 {window}）", { window: window_ })
+            : "",
         }),
       );
       // 领到的额度**不在**默认那条转发通道上（编码套餐走开放平台、活动套餐走
       // 官方活动端点），所以顺手说一句去哪儿切 —— 否则用户领完直接发请求，会
       // 拿到「套餐已到期」而完全不知道这回事（见 providers::zcode::plan）
       window.wbApp.toast(
-        wbI18n.t('这份额度走「活动套餐」通道：若转发时提示编码套餐已到期，'
-          + '在账号设置里把「使用套餐」切到活动套餐即可'),
+        wbI18n.t(
+          "这份额度走「活动套餐」通道：若转发时提示编码套餐已到期，" +
+            "在账号设置里把「使用套餐」切到活动套餐即可",
+        ),
       );
       return result;
     }
-    const label = result?.failureLabel || wbI18n.t('未领取成功');
-    window.wbApp.toast(`${label}${result?.message ? `：${result.message}` : ''}`, 'warn');
+    const label = result?.failureLabel || wbI18n.t("未领取成功");
+    window.wbApp.toast(
+      `${label}${result?.message ? `：${result.message}` : ""}`,
+      "warn",
+    );
     return result;
   }
 

@@ -1,79 +1,96 @@
-import type { UsageQueryTask } from '../../../ui-shared/usage-query-task'
-import { cachedAccount } from './accounts-list-api'
+import type { UsageQueryTask } from "../../../ui-shared/usage-query-task";
+import type { AccountListGroup } from "../../../ui-shared/accounts-list";
+import { cachedAccount } from "./accounts-list-api";
 
 import {
-  shared, type AccountRecord, type AccountsSnapshot, type AccountSorting,
-  type HiddenAccountProvider, type HiddenAccountsSummary,
-} from './accounts-shared'
+  shared,
+  type AccountRecord,
+  type AccountsSnapshot,
+  type AccountSorting,
+  type HiddenAccountProvider,
+  type HiddenAccountsSummary,
+} from "./accounts-shared";
 import {
-  accountGroups, filterCounts, matchesFilter, positionMap, providerSummaries,
+  accountGroups,
+  filterCounts,
+  isEnabled,
+  isLimitedNow,
+  matchesFilter,
+  positionMap,
+  providerOf,
+  providerSummaries,
+  sortGroupMembers,
   defaultGroupSortRules,
-  type AccountFilter, type AccountGroup, type GroupSortRule, type TokenUsageLookup, type UsageLookup,
-} from './accounts-domain'
+  type AccountFilter,
+  type AccountGroup,
+  type GroupSortRule,
+  type TokenUsageLookup,
+  type UsageLookup,
+} from "./accounts-domain";
 
 /** 弹窗状态：账号设置（单个）/ 批量操作（多选 + 动作）/ 分组设置（单组），关闭即 null */
 export type AccountsDialog =
-  | { kind: 'settings'; id: string }
-  | { kind: 'settings-loading'; id: string }
-  | { kind: 'batch'; ids: string[]; action: string }
-  | { kind: 'batch-loading'; ids: string[]; action: string }
-  | { kind: 'group'; provider: string }
-  | null
+  | { kind: "settings"; id: string }
+  | { kind: "settings-loading"; id: string }
+  | { kind: "batch"; ids: string[]; action: string }
+  | { kind: "batch-loading"; ids: string[]; action: string }
+  | { kind: "group"; provider: string }
+  | null;
 
 /** 批量余额查询的进度快照（全量 / 单组 / 重试失败 / 已选账号共用） */
 export type UsageBatchTracker = {
-  scopeLabel: string
-  entries: ReadonlyMap<string, string>
-  startedAt: number
-  finishedAt: number | null
-  dismissed: boolean
-}
+  scopeLabel: string;
+  entries: ReadonlyMap<string, string>;
+  startedAt: number;
+  finishedAt: number | null;
+  dismissed: boolean;
+};
 
 export type AccountsStore = {
   /** 每次变更 +1；React 靠它判断「该重画了」（快照对象同时被换掉） */
-  version: number
+  version: number;
   /** 手动刷新或实时连接断线重连后递增，驱动列表清除失败态并重试缺失详情 */
-  detailRecoveryRevision: number
-  listBusy: boolean
-  listError: string
-  filter: AccountFilter
+  detailRecoveryRevision: number;
+  listBusy: boolean;
+  listError: string;
+  filter: AccountFilter;
   /** 仅看上次余额查询失败/超时的账号（临时视图筛选，不跨次启动落盘） */
-  usageFailedOnly: boolean
+  usageFailedOnly: boolean;
   /** 折叠起来的分组（provider id）。列表长了之后「只看某几家」靠它，见页头那颗按钮 */
-  collapsed: ReadonlySet<string>
-  selected: ReadonlySet<string>
-  connections: ReadonlyMap<string, number>
-  dialog: AccountsDialog
-  namesHidden: boolean
+  collapsed: ReadonlySet<string>;
+  selected: ReadonlySet<string>;
+  connections: ReadonlyMap<string, number>;
+  dialog: AccountsDialog;
+  namesHidden: boolean;
   /** 批量查询余额在途（工具条按钮的文案与禁用态） */
-  usageBusy: boolean
+  usageBusy: boolean;
   /** 顶部批量查询进度与汇总条数据 */
-  usageBatch: UsageBatchTracker | null
+  usageBatch: UsageBatchTracker | null;
   /** 余额查询在途的账号（行上那颗「余额」按钮的去重闸） */
-  usageInflight: ReadonlySet<string>
-  usageTasks: ReadonlyMap<string, UsageQueryTask>
-  usageStarting: ReadonlySet<string>
-  visibleUsageIds: readonly string[]
+  usageInflight: ReadonlySet<string>;
+  usageTasks: ReadonlyMap<string, UsageQueryTask>;
+  usageStarting: ReadonlySet<string>;
+  visibleUsageIds: readonly string[];
   /**
    * 组头读数（可用合计 / 可用最低）是否只统计**当前筛选 / 搜索后可见的行**。
    * 默认关闭（= 按整组统计，见 accounts-panels 的 groupBalanceOf）；开关在
    * 设置 → 显示 → 账号列表里。与 namesHidden 同属「怎么看这张表」的偏好。
    */
-  groupTotalFiltered: boolean
+  groupTotalFiltered: boolean;
   /** 全局消耗规则由网关保存；本地值仅用于旧设置迁移。 */
-  groupSort: Readonly<Record<string, GroupSortRule[]>>
-  sorting: AccountSorting | null
-  sortBusy: boolean
-}
+  groupSort: Readonly<Record<string, GroupSortRule[]>>;
+  sorting: AccountSorting | null;
+  sortBusy: boolean;
+};
 
 /* ─── 跨次启动的记忆键 ───────────────────────── */
 
-const FILTERS_KEY = 'workbuddy-desktop-accounts-filters'
+const FILTERS_KEY = "workbuddy-desktop-accounts-filters";
 /** 折叠起来的分组：与筛选同一档的「怎么看这张表」偏好，跨次启动保留 */
-const COLLAPSED_KEY = 'workbuddy-desktop-accounts-collapsed'
+const COLLAPSED_KEY = "workbuddy-desktop-accounts-collapsed";
 /** 账号名隐藏开关（表头「账号」旁边那颗眼睛）：打开后账号列的名字整体显示成星号。
  *  这是「怎么看这张表」的偏好，与列宽同一档，存 localStorage 跨次启动保留 */
-const NAMES_HIDDEN_KEY = 'workbuddy-desktop-accounts-names-hidden'
+const NAMES_HIDDEN_KEY = "workbuddy-desktop-accounts-names-hidden";
 /**
  * 组头读数的口径开关：`'1'` = 只统计当前筛选后的可见行，缺省 / 其它 = 整组统计。
  *
@@ -81,36 +98,53 @@ const NAMES_HIDDEN_KEY = 'workbuddy-desktop-accounts-names-hidden'
  * `setGroupTotalFiltered` 读写，不各自写一份字面量 —— 分开写的话，改键名时漏一处
  * 就是「开关拨了不生效」。
  */
-export const GROUP_TOTAL_FILTERED_KEY = 'workbuddy-desktop-accounts-group-total-filtered'
+export const GROUP_TOTAL_FILTERED_KEY =
+  "workbuddy-desktop-accounts-group-total-filtered";
 
 /** 旧版浏览器排序设置的迁移来源，不再写入新规则。 */
-export const GROUP_SORT_KEY = 'workbuddy-desktop-accounts-group-sort'
+export const GROUP_SORT_KEY = "workbuddy-desktop-accounts-group-sort";
 
 /** 读回组内排序规则（坏数据整段丢弃，不让一个手改坏的键把整页排序拖垮） */
 function loadGroupSort(): Record<string, GroupSortRule[]> {
   try {
-    const raw = JSON.parse(localStorage.getItem(GROUP_SORT_KEY) || '{}') as unknown
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
-    const out: Record<string, GroupSortRule[]> = {}
-    for (const [provider, value] of Object.entries(raw as Record<string, unknown>)) {
-      if (!Array.isArray(value)) continue
-      const rules: GroupSortRule[] = []
+    const raw = JSON.parse(
+      localStorage.getItem(GROUP_SORT_KEY) || "{}",
+    ) as unknown;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    const out: Record<string, GroupSortRule[]> = {};
+    for (const [provider, value] of Object.entries(
+      raw as Record<string, unknown>,
+    )) {
+      if (!Array.isArray(value)) continue;
+      const rules: GroupSortRule[] = [];
       for (const item of value) {
-        if (!item || typeof item !== 'object') continue
-        const entry = item as Record<string, unknown>
-        if (entry.key === 'credit') {
-          rules.push({ key: 'credit', on: entry.on !== false, dir: entry.dir === 'late' ? 'late' : 'soon' })
-        } else if (entry.key === 'balance') {
-          rules.push({ key: 'balance', on: entry.on !== false, dir: entry.dir === 'low' ? 'low' : 'high' })
-        } else if (entry.key === 'added') {
-          rules.push({ key: 'added', on: entry.on !== false, dir: entry.dir === 'old' ? 'old' : 'new' })
+        if (!item || typeof item !== "object") continue;
+        const entry = item as Record<string, unknown>;
+        if (entry.key === "credit") {
+          rules.push({
+            key: "credit",
+            on: entry.on !== false,
+            dir: entry.dir === "late" ? "late" : "soon",
+          });
+        } else if (entry.key === "balance") {
+          rules.push({
+            key: "balance",
+            on: entry.on !== false,
+            dir: entry.dir === "low" ? "low" : "high",
+          });
+        } else if (entry.key === "added") {
+          rules.push({
+            key: "added",
+            on: entry.on !== false,
+            dir: entry.dir === "old" ? "old" : "new",
+          });
         }
       }
-      if (rules.length) out[provider] = rules
+      if (rules.length) out[provider] = rules;
     }
-    return out
+    return out;
   } catch {
-    return {}
+    return {};
   }
 }
 
@@ -125,50 +159,60 @@ function loadGroupSort(): Record<string, GroupSortRule[]> {
  *     读盘丢弃会让「上次筛的是谁家」无缘无故地丢，而它本来还能自愈。
  */
 function loadFilter(): AccountFilter {
-  const defaults: AccountFilter = { provider: 'all', enabled: 'all', limit: 'all', q: '' }
-  const stored = shared().wbFilterMemory?.load(FILTERS_KEY, defaults) || defaults
+  const defaults: AccountFilter = {
+    provider: "all",
+    enabled: "all",
+    limit: "all",
+    q: "",
+  };
+  const stored =
+    shared().wbFilterMemory?.load(FILTERS_KEY, defaults) || defaults;
   return {
-    provider: String(stored.provider || 'all'),
-    enabled: String(stored.enabled || 'all'),
-    limit: String(stored.limit || 'all'),
-    q: '',
-  }
+    provider: String(stored.provider || "all"),
+    enabled: String(stored.enabled || "all"),
+    limit: String(stored.limit || "all"),
+    q: "",
+  };
 }
 
 /** 折叠分组：存的是 provider id 数组（集合语义，顺序无意义） */
 function loadCollapsed(): Set<string> {
   try {
-    const raw = JSON.parse(localStorage.getItem(COLLAPSED_KEY) || '[]') as unknown
-    return new Set(Array.isArray(raw) ? raw.map(item => String(item)).filter(Boolean) : [])
+    const raw = JSON.parse(
+      localStorage.getItem(COLLAPSED_KEY) || "[]",
+    ) as unknown;
+    return new Set(
+      Array.isArray(raw) ? raw.map((item) => String(item)).filter(Boolean) : [],
+    );
   } catch {
-    return new Set()
+    return new Set();
   }
 }
 
 /** 账号名掩码的当前偏好（设置页也要读同一份，故与 loadNamesHidden 同源导出） */
 export function readNamesHidden(): boolean {
-  return loadNamesHidden()
+  return loadNamesHidden();
 }
 
 /** 组头合计口径的当前偏好（设置页读它摆开关） */
 export function readGroupTotalFiltered(): boolean {
-  return loadGroupTotalFiltered()
+  return loadGroupTotalFiltered();
 }
 
 function loadNamesHidden(): boolean {
   try {
-    return localStorage.getItem(NAMES_HIDDEN_KEY) === '1'
+    return localStorage.getItem(NAMES_HIDDEN_KEY) === "1";
   } catch {
-    return false
+    return false;
   }
 }
 
 /** 组头合计口径：只有明确存过 '1' 才算「按筛选」，没存过 / 存坏都按整组（默认关闭） */
 function loadGroupTotalFiltered(): boolean {
   try {
-    return localStorage.getItem(GROUP_TOTAL_FILTERED_KEY) === '1'
+    return localStorage.getItem(GROUP_TOTAL_FILTERED_KEY) === "1";
   } catch {
-    return false
+    return false;
   }
 }
 
@@ -178,7 +222,7 @@ let store: AccountsStore = {
   version: 0,
   detailRecoveryRevision: 0,
   listBusy: false,
-  listError: '',
+  listError: "",
   filter: loadFilter(),
   usageFailedOnly: false,
   collapsed: loadCollapsed(),
@@ -196,119 +240,195 @@ let store: AccountsStore = {
   groupSort: loadGroupSort(),
   sorting: null,
   sortBusy: false,
-}
+};
 
-const listeners = new Set<() => void>()
+const listeners = new Set<() => void>();
 
 export function subscribe(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => { listeners.delete(listener) }
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 export function getStore(): AccountsStore {
-  return store
+  return store;
 }
 
 export function patch(partial: Partial<AccountsStore>): void {
-  store = { ...store, ...partial, version: store.version + 1 }
-  listeners.forEach(listener => listener())
+  store = { ...store, ...partial, version: store.version + 1 };
+  listeners.forEach((listener) => listener());
 }
 
 /** 原地改过 Map / Set 之后调它（内容变了但对象引用没变） */
 export function bump(): void {
-  patch({})
+  patch({});
 }
 
 /** 触发账号详情恢复：清除此前超时/失败标记，并重新拉取缺失或失效的详情。 */
 export function requestDetailRecovery(): void {
-  patch({ detailRecoveryRevision: store.detailRecoveryRevision + 1 })
+  patch({ detailRecoveryRevision: store.detailRecoveryRevision + 1 });
 }
 
 /* ─── 从后端快照派生的读法（唯一入口）─────────── */
 
 export function snapshot(): AccountsSnapshot | null | undefined {
-  return shared().wbApp?.getState?.()?.accounts
+  return shared().wbApp?.getState?.()?.accounts;
 }
 
-const EMPTY_ACCOUNTS: AccountRecord[] = []
-let indexedAccounts: AccountRecord[] = EMPTY_ACCOUNTS
-let accountIndex = new Map<string, AccountRecord>()
+const EMPTY_ACCOUNTS: AccountRecord[] = [];
+let indexedAccounts: AccountRecord[] = EMPTY_ACCOUNTS;
+let accountIndex = new Map<string, AccountRecord>();
 
 export function allAccounts(): AccountRecord[] {
-  const list = snapshot()?.accounts
-  return Array.isArray(list) ? list : EMPTY_ACCOUNTS
+  const list = snapshot()?.accounts;
+  return Array.isArray(list) ? list : EMPTY_ACCOUNTS;
+}
+
+/**
+ * session 不再下发全量账号索引（`accounts` 为空数组），分组 / 计数 / 总数改成
+ * 读服务端摘要：`groups`（每家的 full 统计）、`counts`、`summary` / `total`。
+ *
+ * 摘要由第一次 `POST /api/accounts/query` 的响应补进同一份快照（见
+ * accounts-list-hook），这里不自己出网；旧网关没有这些字段时回落到手上的账号。
+ */
+export function serverGroups(): AccountListGroup[] {
+  const groups = snapshot()?.groups;
+  return Array.isArray(groups) ? groups : [];
+}
+
+export function serverCounts(): Record<string, number> {
+  const counts = snapshot()?.counts;
+  return counts && typeof counts === "object" && !Array.isArray(counts)
+    ? (counts as Record<string, number>)
+    : {};
+}
+
+/** 账号总数：优先后端摘要，再退到手上的记录 */
+export function accountTotal(): number {
+  const total = Number(snapshot()?.summary?.total ?? snapshot()?.total);
+  return Number.isFinite(total) ? total : allAccounts().length;
+}
+
+/**
+ * 页面已经拉过的记录（分页响应里的当前页，session 索引为空时就是它们）。
+ *
+ * 由 accounts-list-hook 每拿到一页写入：组内序号、队列拼装、席位换算都需要
+ * 「比当前页更全」的事实，但这里只认已经拉过的，**绝不自己再拉全量**。
+ */
+let pageRecords: AccountRecord[] = EMPTY_ACCOUNTS;
+export function pageAccounts(): AccountRecord[] {
+  return pageRecords;
+}
+export function rememberPageAccounts(list: readonly AccountRecord[]): void {
+  pageRecords = list.length ? [...list] : EMPTY_ACCOUNTS;
 }
 
 /** 插件未就绪的账号摘要；旧后端只有数量时使用中性的「未加载」原因。 */
 export function hiddenAccounts(): HiddenAccountsSummary {
-  const hidden = snapshot()?.hiddenAccounts
-  const raw = hidden?.byProvider
-  const byProvider: Record<string, number> = {}
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+  const hidden = snapshot()?.hiddenAccounts;
+  const raw = hidden?.byProvider;
+  const byProvider: Record<string, number> = {};
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
     for (const [provider, count] of Object.entries(raw)) {
-      const value = Number(count)
-      if (Number.isFinite(value) && value > 0) byProvider[provider] = value
+      const value = Number(count);
+      if (Number.isFinite(value) && value > 0) byProvider[provider] = value;
     }
   }
-  const details = new Map<string, HiddenAccountProvider>()
+  const details = new Map<string, HiddenAccountProvider>();
   for (const item of Array.isArray(hidden?.providers) ? hidden.providers : []) {
-    if (!item || typeof item.id !== 'string' || !item.id) continue
-    const reason = item.reason === 'not_installed' || item.reason === 'pack_disabled'
-      || item.reason === 'provider_disabled' || item.reason === 'loading' || item.reason === 'load_failed'
-      || item.reason === 'load_timeout' || item.reason === 'legacy_unsupported'
-      || item.reason === 'replaced_by_template' ? item.reason : 'not_loaded'
+    if (!item || typeof item.id !== "string" || !item.id) continue;
+    const reason =
+      item.reason === "not_installed" ||
+      item.reason === "pack_disabled" ||
+      item.reason === "provider_disabled" ||
+      item.reason === "loading" ||
+      item.reason === "load_failed" ||
+      item.reason === "load_timeout" ||
+      item.reason === "legacy_unsupported" ||
+      item.reason === "replaced_by_template"
+        ? item.reason
+        : "not_loaded";
     details.set(item.id, {
       id: item.id,
-      label: typeof item.label === 'string' && item.label ? item.label : item.id,
+      label:
+        typeof item.label === "string" && item.label ? item.label : item.id,
       count: Number(item.count) || 0,
       reason,
       packId: item.packId,
       startup: item.startup,
-      templateKey: typeof item.templateKey === 'string' && item.templateKey ? item.templateKey : null,
-    })
+      templateKey:
+        typeof item.templateKey === "string" && item.templateKey
+          ? item.templateKey
+          : null,
+    });
   }
-  const providers = Object.entries(byProvider).map(([id, count]): HiddenAccountProvider => {
-    const detail = details.get(id)
-    return {
-      id,
-      count,
-      label: detail?.label || shared().wbProviders?.labelOf?.(id) || id,
-      reason: detail?.reason || 'not_loaded',
-      packId: detail?.packId,
-      startup: detail?.startup,
-      templateKey: detail?.templateKey,
-    }
-  }).sort((a, b) => b.count - a.count)
-  const total = Number(hidden?.total)
-  return { total: Number.isFinite(total) && total > 0 ? total : 0, byProvider, providers }
+  const providers = Object.entries(byProvider)
+    .map(([id, count]): HiddenAccountProvider => {
+      const detail = details.get(id);
+      return {
+        id,
+        count,
+        label: detail?.label || shared().wbProviders?.labelOf?.(id) || id,
+        reason: detail?.reason || "not_loaded",
+        packId: detail?.packId,
+        startup: detail?.startup,
+        templateKey: detail?.templateKey,
+      };
+    })
+    .sort((a, b) => b.count - a.count);
+  const total = Number(hidden?.total);
+  return {
+    total: Number.isFinite(total) && total > 0 ? total : 0,
+    byProvider,
+    providers,
+  };
 }
 
-/** 按快照数组引用缓存索引，避免单条与批量查询反复线性扫描。 */
+/** 按列表引用缓存索引，避免单条与批量查询反复线性扫描。
+ *  列表 = session 索引（旧网关的全量）+ 已拉过的分页记录（新网关索引为空）。 */
 export function findAccount(id: string): AccountRecord | null {
-  const accounts = allAccounts()
+  const accounts = allAccounts();
   if (accounts !== indexedAccounts) {
-    indexedAccounts = accounts
-    accountIndex = new Map(accounts.map(account => [account.id, account]))
+    indexedAccounts = accounts;
+    accountIndex = new Map(accounts.map((account) => [account.id, account]));
   }
-  const account = accountIndex.get(id)
-  return account ? cachedAccount(account) : null
+  const account = accountIndex.get(id) || pageIndex().get(id);
+  return account ? cachedAccount(account) : null;
+}
+
+let indexedPageRecords: AccountRecord[] = EMPTY_ACCOUNTS;
+let pageRecordIndex = new Map<string, AccountRecord>();
+function pageIndex(): Map<string, AccountRecord> {
+  if (pageRecords !== indexedPageRecords) {
+    indexedPageRecords = pageRecords;
+    pageRecordIndex = new Map(
+      pageRecords.map((account) => [account.id, account]),
+    );
+  }
+  return pageRecordIndex;
 }
 
 /** 当前可见账号（筛选 + 搜索）与分段计数共用 accounts-domain 的同一份口径。
  *  `usageOf`（余额读数查找）与 `tokenUsageOf`（Token 周期消耗读数查找）由调用方
  *  注入：限流维度把「余额不足已跳过 / Token 限额已跳过」都算进已限流，而两份缓存
  *  都在 accounts-data（本文件不反向依赖它，避免 store⇄data 成环） */
-export function visibleList(usageOf?: UsageLookup, tokenUsageOf?: TokenUsageLookup): AccountRecord[] {
-  return groupView(usageOf, tokenUsageOf).groups.flatMap(group => group.accounts)
+export function visibleList(
+  usageOf?: UsageLookup,
+  tokenUsageOf?: TokenUsageLookup,
+): AccountRecord[] {
+  return groupView(usageOf, tokenUsageOf).groups.flatMap(
+    (group) => group.accounts,
+  );
 }
 
 export type GroupView = {
   /** 要渲染的组（按下面的规则去过） */
-  groups: AccountGroup[]
+  groups: AccountGroup[];
   /** **全部**组（不套展示规则）：整队重排要按它拼完整队列（后端要求「全部账号的
    *  一个排列」，少一条就 400），落点换算也按它 —— 见 accounts-page 的 onDrop */
-  allGroups: AccountGroup[]
-}
+  allGroups: AccountGroup[];
+};
 
 /**
  * 分组视图（账号页的显示口径）：组序 = 各家队首的先后，组内只留可见的行。
@@ -329,45 +449,155 @@ export function groupView(
   usageOf?: UsageLookup,
   tokenUsageOf?: TokenUsageLookup,
 ): GroupView {
+  // session 索引为空（新网关）时，组骨架来自服务端摘要，成员只有已拉过的记录
+  if (!allAccounts().length && pageRecords.length) {
+    return pageGroups(usageOf, tokenUsageOf);
+  }
   const allGroups = accountGroups(
     allAccounts(),
-    account => matchesFilter(account, store.filter, usageOf, tokenUsageOf),
+    (account) => matchesFilter(account, store.filter, usageOf, tokenUsageOf),
     usageOf,
     tokenUsageOf,
     groupSortRules,
     store.sorting || snapshot()?.sorting,
-  )
-  const groups = allGroups.filter(group => group.accounts.length > 0)
-  return { groups, allGroups }
+  );
+  const groups = allGroups.filter((group) => group.accounts.length > 0);
+  return { groups, allGroups };
+}
+
+/**
+ * 按服务端 `groups` 拼分组视图（没有全量索引时的口径）。
+ *
+ * 组序 / 家名 / 组头读数（总数、启用、禁用、已限流）全部来自摘要 —— 手上的记录
+ * 只有拉过的那几页，数不出「这一家有几个」。组内成员是已拉记录的投影（筛选后
+ * 就是可见行）；摘要缺项时退化成按记录数。
+ */
+function pageGroups(
+  usageOf?: UsageLookup,
+  tokenUsageOf?: TokenUsageLookup,
+): GroupView {
+  const kept = pageRecords.filter((account) =>
+    matchesFilter(account, store.filter, usageOf, tokenUsageOf),
+  );
+  const summaries = serverGroups();
+  const byProvider = new Map(summaries.map((group) => [group.provider, group]));
+  const order = [
+    ...summaries.map((group) => group.provider),
+    ...new Set(
+      kept.map(providerOf).filter((provider) => !byProvider.has(provider)),
+    ),
+  ];
+  const allGroups = order.map((provider, index): AccountGroup => {
+    const summary = byProvider.get(provider);
+    const members = sortGroupMembers(
+      kept.filter((account) => providerOf(account) === provider),
+      groupSortRules(provider),
+      usageOf,
+    );
+    return {
+      provider,
+      label: shared().wbProviders?.labelOf?.(provider) || provider,
+      rank: summary?.rank || index + 1,
+      members,
+      queueMembers: members,
+      accounts: members,
+      enabled: summary ? summary.enabled : members.filter(isEnabled).length,
+      disabled: summary
+        ? summary.disabled
+        : members.filter((account) => !isEnabled(account)).length,
+      limited: summary
+        ? summary.limited
+        : members.filter(
+            (account) =>
+              isEnabled(account) &&
+              isLimitedNow(
+                account,
+                usageOf?.(account),
+                tokenUsageOf?.(account),
+              ),
+          ).length,
+    };
+  });
+  return {
+    groups: allGroups.filter((group) => group.accounts.length > 0),
+    allGroups,
+  };
 }
 
 /** 已保存的选择优先；未配置的家按当前申报能力生成默认规则。 */
 export function groupSortRules(provider: string): GroupSortRule[] {
-  const effective = store.sorting?.rules[provider] || snapshot()?.sorting?.rules[provider]
-  const saved = effective || store.groupSort[provider]
+  const effective =
+    store.sorting?.rules[provider] || snapshot()?.sorting?.rules[provider];
+  const saved = effective || store.groupSort[provider];
   if (saved) {
-    const rules = saved.map(rule => ({ ...rule }))
-    return [...rules, ...defaultGroupSortRules(provider).filter(rule => !rules.some(current => current.key === rule.key)).map(rule => ({ ...rule, on: false }))]
+    const rules = saved.map((rule) => ({ ...rule }));
+    return [
+      ...rules,
+      ...defaultGroupSortRules(provider)
+        .filter((rule) => !rules.some((current) => current.key === rule.key))
+        .map((rule) => ({ ...rule, on: false })),
+    ];
   }
-  return defaultGroupSortRules(provider)
+  return defaultGroupSortRules(provider);
 }
 
 /** 这一家有没有**显式改过**规则（设置弹窗据此决定「恢复默认」是否可点） */
 export function hasCustomGroupSort(provider: string): boolean {
-  return Object.prototype.hasOwnProperty.call(store.sorting?.configured || store.groupSort, provider)
+  return Object.prototype.hasOwnProperty.call(
+    store.sorting?.configured || store.groupSort,
+    provider,
+  );
 }
 
-export function providerSummaryList(): Array<{ id: string; label: string; count: number }> {
-  return providerSummaries(snapshot())
+export function providerSummaryList(): Array<{
+  id: string;
+  label: string;
+  count: number;
+}> {
+  return providerSummaries(snapshot());
 }
 
-export function segmentCounts(usageOf?: UsageLookup, tokenUsageOf?: TokenUsageLookup): Record<string, number> {
-  return filterCounts(allAccounts(), store.filter, usageOf, tokenUsageOf)
+export function segmentCounts(
+  usageOf?: UsageLookup,
+  tokenUsageOf?: TokenUsageLookup,
+): Record<string, number> {
+  // 有全量索引：本地按同一份口径数；没有（新网关）：用服务端按当前筛选给的 counts
+  if (allAccounts().length) {
+    return filterCounts(allAccounts(), store.filter, usageOf, tokenUsageOf);
+  }
+  const counts = serverCounts();
+  return {
+    enabledAll: Number(counts.enabledAll) || 0,
+    enabled: Number(counts.enabled) || 0,
+    disabled: Number(counts.disabled) || 0,
+    limitAll: Number(counts.limitAll) || 0,
+    normal: Number(counts.normal) || 0,
+    limited: Number(counts.limited) || 0,
+  };
 }
 
-/** 全局有效消耗队列的位置，不受筛选影响。 */
+/**
+ * 全局有效消耗队列的位置，不受筛选影响。
+ *
+ * 没有全量索引时按网关 `sorting` 里**已拉到的那些** id 在本页内编号 —— 位置
+ * 只在已拉记录里有意义，不因此再拉全量。
+ */
 export function seats(): Map<string, { position: number; total: number }> {
-  return positionMap(allAccounts(), store.sorting || snapshot()?.sorting)
+  const accounts = allAccounts();
+  if (accounts.length)
+    return positionMap(accounts, store.sorting || snapshot()?.sorting);
+  const sorting = store.sorting || snapshot()?.sorting;
+  const ids = (sorting?.providerOrder || [])
+    .flatMap((provider) => sorting?.accountOrder[provider] || [])
+    .filter((id) => pageIndex().has(id));
+  return new Map(
+    (ids.length ? ids : pageRecords.map((account) => account.id)).map(
+      (id, index) => [
+        id,
+        { position: index + 1, total: ids.length || pageRecords.length },
+      ],
+    ),
+  );
 }
 
 /* ─── 筛选 ─────────────────────────────────── */
@@ -378,52 +608,65 @@ function persistFilter(): void {
     provider: store.filter.provider,
     enabled: store.filter.enabled,
     limit: store.filter.limit,
-  })
+  });
 }
 
 /** 搜索框：账号名 / 备注 / 邮箱 / 标识的关键字过滤（不落盘） */
 export function setSearchFilter(value: string): void {
-  if (store.filter.q === value) return
-  patch({ filter: { ...store.filter, q: value } })
+  if (store.filter.q === value) return;
+  patch({ filter: { ...store.filter, q: value } });
 }
 
 /** 提供商下拉：'all' 或某个 provider id。与两档分段同一档的偏好，落盘 + 重绘 */
 export function setProviderFilter(value: string): void {
-  const provider = value || 'all'
-  if (store.filter.provider === provider) return
-  patch({ filter: { ...store.filter, provider } })
-  persistFilter()
+  const provider = value || "all";
+  if (store.filter.provider === provider) return;
+  patch({ filter: { ...store.filter, provider } });
+  persistFilter();
 }
 
 /** 切了档位：落盘 + 重绘。限流维度与启用状态联动 —— 状态筛成「禁用」时正常 / 有限流
  *  都不存在，于是把限流复位为「全部」（置灰由视图侧的 options.disabled 表达） */
-export function setSegmentFilter(key: 'enabled' | 'limit', value: string): void {
-  const filter: AccountFilter = { ...store.filter, [key]: value }
-  if (filter.enabled === 'disabled' && filter.limit !== 'all') filter.limit = 'all'
-  if (store.filter.enabled === filter.enabled && store.filter.limit === filter.limit) return
-  patch({ filter })
-  persistFilter()
+export function setSegmentFilter(
+  key: "enabled" | "limit",
+  value: string,
+): void {
+  const filter: AccountFilter = { ...store.filter, [key]: value };
+  if (filter.enabled === "disabled" && filter.limit !== "all")
+    filter.limit = "all";
+  if (
+    store.filter.enabled === filter.enabled &&
+    store.filter.limit === filter.limit
+  )
+    return;
+  patch({ filter });
+  persistFilter();
 }
 
 /** 有没有任何筛选 / 搜索在生效（顺序锁定与「清除筛选」提示共用这一条口径） */
 export function filterActive(): boolean {
-  return store.filter.provider !== 'all'
-    || store.filter.enabled !== 'all'
-    || store.filter.limit !== 'all'
-    || store.filter.q.trim() !== ''
-    || store.usageFailedOnly
+  return (
+    store.filter.provider !== "all" ||
+    store.filter.enabled !== "all" ||
+    store.filter.limit !== "all" ||
+    store.filter.q.trim() !== "" ||
+    store.usageFailedOnly
+  );
 }
 
 export function setUsageFailedOnly(next: boolean): void {
-  if (store.usageFailedOnly === next) return
-  patch({ usageFailedOnly: next })
+  if (store.usageFailedOnly === next) return;
+  patch({ usageFailedOnly: next });
 }
 
 /** 一键复位：搜索词 + 三个筛选档位（提供商 / 状态 / 限额）。
  *  筛选状态下列表被裁过，顺序拖不动 —— 想调整时点它 */
 export function clearFilter(): void {
-  patch({ filter: { provider: 'all', enabled: 'all', limit: 'all', q: '' }, usageFailedOnly: false })
-  persistFilter()
+  patch({
+    filter: { provider: "all", enabled: "all", limit: "all", q: "" },
+    usageFailedOnly: false,
+  });
+  persistFilter();
 }
 
 /**
@@ -433,11 +676,11 @@ export function clearFilter(): void {
  * 家过滤着。仍在摘要里、只是一条账号都没有的家**不复位** —— 用户可能正要去添加。
  */
 export function normalizeProviderFilter(): void {
-  const provider = store.filter.provider
-  if (provider === 'all') return
-  if (providerSummaryList().some(item => item.id === provider)) return
-  patch({ filter: { ...store.filter, provider: 'all' } })
-  persistFilter()
+  const provider = store.filter.provider;
+  if (provider === "all") return;
+  if (providerSummaryList().some((item) => item.id === provider)) return;
+  patch({ filter: { ...store.filter, provider: "all" } });
+  persistFilter();
 }
 
 /* ─── 分组折叠（只看某几家时用；与筛选同一档的展示偏好）─────── */
@@ -453,20 +696,22 @@ export function normalizeProviderFilter(): void {
  */
 function persistCollapsed(collapsed: ReadonlySet<string>): void {
   try {
-    localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...collapsed]))
-  } catch { /* 隐私模式等存不了就算了：本次会话内仍然生效 */ }
+    localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...collapsed]));
+  } catch {
+    /* 隐私模式等存不了就算了：本次会话内仍然生效 */
+  }
 }
 
 export function groupCollapsed(provider: string): boolean {
-  return store.collapsed.has(provider)
+  return store.collapsed.has(provider);
 }
 
 export function toggleGroupCollapsed(provider: string): void {
-  const next = new Set(store.collapsed)
-  if (next.has(provider)) next.delete(provider)
-  else next.add(provider)
-  persistCollapsed(next)
-  patch({ collapsed: next })
+  const next = new Set(store.collapsed);
+  if (next.has(provider)) next.delete(provider);
+  else next.add(provider);
+  persistCollapsed(next);
+  patch({ collapsed: next });
 }
 
 /**
@@ -477,54 +722,65 @@ export function toggleGroupCollapsed(provider: string): void {
  * 用户筛回来时看到它们还是收着的，只会判断成「展开全部没生效 / 状态没记住」。
  * 逐组折叠（分组带的箭头、⋯ 菜单）才是表达「只看某几家」的手动入口。
  */
-export function setAllGroupsCollapsed(providers: string[], collapsed: boolean): void {
-  const next = new Set(store.collapsed)
+export function setAllGroupsCollapsed(
+  providers: string[],
+  collapsed: boolean,
+): void {
+  const next = new Set(store.collapsed);
   for (const provider of providers) {
-    if (collapsed) next.add(provider)
-    else next.delete(provider)
+    if (collapsed) next.add(provider);
+    else next.delete(provider);
   }
-  persistCollapsed(next)
-  patch({ collapsed: next })
+  persistCollapsed(next);
+  patch({ collapsed: next });
 }
 
 /* ─── 勾选（只作用于当前勾选，不随筛选变化自动增减）─── */
 
 export function isPicked(id: string): boolean {
-  return store.selected.has(id)
+  return store.selected.has(id);
 }
 
 export function togglePick(id: string, picked: boolean): void {
-  const next = new Set(store.selected)
-  if (picked) next.add(id)
-  else next.delete(id)
-  patch({ selected: next })
+  const next = new Set(store.selected);
+  if (picked) next.add(id);
+  else next.delete(id);
+  patch({ selected: next });
 }
 
 export function setAllPicked(ids: string[], picked: boolean): void {
-  const next = new Set(store.selected)
+  const next = new Set(store.selected);
   for (const id of ids) {
-    if (picked) next.add(id)
-    else next.delete(id)
+    if (picked) next.add(id);
+    else next.delete(id);
   }
-  patch({ selected: next })
+  patch({ selected: next });
 }
 
 export function clearSelection(): void {
-  patch({ selected: new Set<string>() })
+  patch({ selected: new Set<string>() });
 }
 
 /* ─── 账号名隐藏 ─────────────────────────────── */
 
 export function toggleNamesHidden(): void {
-  const next = !store.namesHidden
-  try { localStorage.setItem(NAMES_HIDDEN_KEY, next ? '1' : '0') } catch { /* 存不了只影响下次启动 */ }
-  patch({ namesHidden: next })
+  const next = !store.namesHidden;
+  try {
+    localStorage.setItem(NAMES_HIDDEN_KEY, next ? "1" : "0");
+  } catch {
+    /* 存不了只影响下次启动 */
+  }
+  patch({ namesHidden: next });
 }
 
 /** 显式写入账号名掩码（设置页的开关用它；账号页表头那颗眼睛走 toggle） */
 export function setNamesHidden(next: boolean): void {
-  try { localStorage.setItem(NAMES_HIDDEN_KEY, next ? '1' : '0') } catch { /* 存不了只影响下次启动 */ }
-  patch({ namesHidden: next })
+  try {
+    localStorage.setItem(NAMES_HIDDEN_KEY, next ? "1" : "0");
+  } catch {
+    /* 存不了只影响下次启动 */
+  }
+  patch({ namesHidden: next });
 }
 
 /* ─── 组头合计口径 ───────────────────────────── */
@@ -538,14 +794,18 @@ export function setNamesHidden(next: boolean): void {
  * 整页才生效。没变化时不 patch，免得每次存储事件都白白重画一遍表格。
  */
 export function syncGroupTotalPreference(): void {
-  const next = loadGroupTotalFiltered()
-  if (next === store.groupTotalFiltered) return
-  patch({ groupTotalFiltered: next })
+  const next = loadGroupTotalFiltered();
+  if (next === store.groupTotalFiltered) return;
+  patch({ groupTotalFiltered: next });
 }
 
 export function setGroupTotalFiltered(next: boolean): void {
-  try { localStorage.setItem(GROUP_TOTAL_FILTERED_KEY, next ? '1' : '0') } catch { /* 存不了只影响下次启动 */ }
-  patch({ groupTotalFiltered: next })
+  try {
+    localStorage.setItem(GROUP_TOTAL_FILTERED_KEY, next ? "1" : "0");
+  } catch {
+    /* 存不了只影响下次启动 */
+  }
+  patch({ groupTotalFiltered: next });
 }
 
 /**
@@ -553,5 +813,5 @@ export function setGroupTotalFiltered(next: boolean): void {
  * 版式差得太多；封顶 12 则不让超长名字把星号串拉到撑破列宽。
  */
 export function maskName(name: string): string {
-  return '*'.repeat(Math.min(Math.max(name.length, 4), 12))
+  return "*".repeat(Math.min(Math.max(name.length, 4), 12));
 }

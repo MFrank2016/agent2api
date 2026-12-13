@@ -7,6 +7,7 @@ import type {
   AccountListQuery,
   AccountListPage,
   AccountListSummary,
+  AccountListGroup,
 } from "../../../ui-shared/accounts-list";
 import { t } from "../i18n";
 import { type ProxyUsage } from "../../../ui-shared/proxy-usage";
@@ -348,6 +349,10 @@ export type AccountsSnapshot = {
   indexOnly?: boolean;
   total?: number;
   summary?: AccountListSummary;
+  /** 全量分组统计（session 或第一次分页响应下发；账号页没有全量索引时的分组骨架） */
+  groups?: AccountListGroup[];
+  /** 服务端按当前筛选给出的分段计数（同上） */
+  counts?: Record<string, number>;
   accountFeatures?: Record<string, unknown>;
   providerIcons?: Record<string, string>;
   providerIconsRev?: string;
@@ -682,6 +687,10 @@ export type SharedWindow = {
   wbProviders?: {
     labelOf?: (id: string) => string;
     all?: () => Array<{ id?: string; label?: string }>;
+    /** 账号索引（/api/session 不再下发账号数组后，按 id / provider 查账号走这里） */
+    indexAccounts?: () => AccountRecord[];
+    ready?: () => Promise<unknown>;
+    countOf?: (providerId: string) => number;
     refreshCustom?: () => Promise<unknown>;
     customList?: () => Array<{
       id?: string;

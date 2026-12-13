@@ -14,6 +14,11 @@
  * app.js 每 20 秒刷新一次主状态、每次保存后也会刷新，所以绝大多数调用连请求都不发，
  * 直接读主状态；只有在主状态还没就绪（首屏 / 加载失败）时才补一次请求。
  *
+ * `accountsIndex`：`GET /api/accounts?view=index` 的账号全量索引，**同一响应里本就带着
+ * 上面那份 providers 摘要**。`/api/session` 下发的账号数组已经改成空数组，所以凡是
+ * 「按 provider 数账号 / 按 id 找账号」的地方都改读这里 —— 拉一次后驻留，
+ * 已有 providers 摘要时不必再发请求；只有摘要也还没到（首屏）才补拉一次。
+ *
  * 与 accounts-model.js 的分工：那个文件管「账号」维度的判定与标签，本文件只管
  * 「提供商」这份目录本身，不碰账号数据。
  *
@@ -40,16 +45,17 @@
    */
   function normalize(list) {
     return (Array.isArray(list) ? list : [])
-      .filter(item => item && typeof item.id === 'string' && item.id)
-      .map(item => ({
+      .filter((item) => item && typeof item.id === "string" && item.id)
+      .map((item) => ({
         id: item.id,
         // label 保持后端注册名原文、**不包 t()**：它同时被 accounts-domain.ts 的
         // editionSuffix 当作「注册名里是否已含地区词」的判重串（label.includes('国际版')），
         // 在那处被包成译文会让判重在非简体界面下失效（例如繁体下拼出「…國際版 国际版」）。
         // 展示名需要翻译时由各展示处自行处理，别在这里动。
-        label: typeof item.label === 'string' && item.label ? item.label : item.id,
+        label:
+          typeof item.label === "string" && item.label ? item.label : item.id,
         count: Number(item.count) || 0,
-        category: item.category === 'web' ? 'web' : 'agent',
+        category: item.category === "web" ? "web" : "agent",
         dynamicLogin: item.dynamicLogin === true,
         loginAvailable: item.loginAvailable !== false,
         // 以后端的提供商策略和实际覆盖能力为准。
@@ -61,6 +67,56 @@
   function fromAppState() {
     const list = window.wbApp?.getState?.()?.accounts?.providers;
     return Array.isArray(list) ? normalize(list) : null;
+  }
+
+  // ─── 账号索引 ─────────────────────────────────
+  //
+  // 账号数组不再随 /api/session 下发（现在是空数组），按 provider 数账号、按 id 找账号
+  // 都得走 GET /api/accounts?view=index —— 它的响应同时带 providers 摘要，所以拉一次
+  // 就同时把上面的兜底副本填好了。索引驻留后复用，不轮询；账号变动由 app.js 的主状态
+  // 刷新兜底（本模块自己拉的情况下多一次请求，可接受）。
+  let accountsIndex = null;
+  let indexInflight = null;
+
+  function fetchIndex() {
+    if (!indexInflight) {
+      indexInflight = Promise.resolve(api.getAccounts({ view: "index" }))
+        .then((data) => {
+          if (!Array.isArray(data?.accounts)) return accountsIndex;
+          accountsIndex = data.accounts;
+          if (Array.isArray(data.providers))
+            fallback = normalize(data.providers);
+          return accountsIndex;
+        })
+        .catch(() => accountsIndex)
+        .finally(() => {
+          indexInflight = null;
+        });
+    }
+    return indexInflight;
+  }
+
+  /** 已驻留的账号索引（同步）；还没拉到时是空数组 */
+  function indexAccounts() {
+    return accountsIndex || [];
+  }
+
+  /**
+   * 确保账号索引可用：主状态已有 providers 摘要（说明账号列表已经过一轮 refresh）而索引
+   * 还没取时补一次请求，失败不抛错 —— 返回的仍是「目前已知的那一份」。
+   */
+  function ready() {
+    if (accountsIndex !== null || !api?.getAccounts)
+      return Promise.resolve(indexAccounts());
+    if (fromAppState() !== null) return fetchIndex();
+    return Promise.resolve(indexAccounts());
+  }
+
+  function countOf(providerId) {
+    const key = String(providerId || "");
+    return indexAccounts().filter(
+      (account) => (account?.provider || "workbuddy") === key,
+    ).length;
   }
 
   /**
@@ -99,20 +155,36 @@
 
   /** 吸收一份列表：只认带 custom- 前缀 id 的条目（陌生形状不进目录），name 缺省回退 id */
   function absorbCustomProviders(list) {
-    customItems = (Array.isArray(list) ? list : []).filter(item =>
-      item && typeof item.id === 'string' && item.id.startsWith('custom-'));
+    customItems = (Array.isArray(list) ? list : []).filter(
+      (item) =>
+        item && typeof item.id === "string" && item.id.startsWith("custom-"),
+    );
     customNames.clear();
     for (const item of customItems) {
-      customNames.set(item.id, typeof item.name === 'string' && item.name ? item.name : item.id);
+      customNames.set(
+        item.id,
+        typeof item.name === "string" && item.name ? item.name : item.id,
+      );
     }
   }
 
   function absorbCustom(provider) {
-    if (!provider || typeof provider.id !== 'string' || !provider.id.startsWith('custom-')) return;
-    customRevisions.set(provider.id, (customRevisions.get(provider.id) || 0) + 1);
-    const next = customItems.filter(item => item.id !== provider.id);
+    if (
+      !provider ||
+      typeof provider.id !== "string" ||
+      !provider.id.startsWith("custom-")
+    )
+      return;
+    customRevisions.set(
+      provider.id,
+      (customRevisions.get(provider.id) || 0) + 1,
+    );
+    const next = customItems.filter((item) => item.id !== provider.id);
     next.push(provider);
-    next.sort((left, right) => Number(left.createdAt || 0) - Number(right.createdAt || 0));
+    next.sort(
+      (left, right) =>
+        Number(left.createdAt || 0) - Number(right.createdAt || 0),
+    );
     absorbCustomProviders(next);
   }
 
@@ -128,11 +200,13 @@
    */
   function customRequest(method, path, body) {
     const internals = window.__TAURI_INTERNALS__;
-    if (!internals || typeof internals.invoke !== 'function') {
-      return Promise.reject(new Error(wbI18n.t('桌面运行时不可用（Tauri 未初始化）')));
+    if (!internals || typeof internals.invoke !== "function") {
+      return Promise.reject(
+        new Error(wbI18n.t("桌面运行时不可用（Tauri 未初始化）")),
+      );
     }
-    return internals.invoke('api_request', {
-        connection: window.wbServerConnection,
+    return internals.invoke("api_request", {
+      connection: window.wbServerConnection,
       request: { method, path, body: body === undefined ? null : body },
     });
   }
@@ -149,28 +223,39 @@
   function fetchCustomProviders() {
     if (!customInflight) {
       const revisions = new Map(customRevisions);
-      customInflight = customRequest('GET', '/api/custom-providers')
-        .then(data => {
-          const updated = customItems.filter(item => customRevisions.get(item.id) !== revisions.get(item.id));
-          const changedIds = new Set(updated.map(item => item.id));
-          const incoming = (Array.isArray(data?.providers) ? data.providers : []).filter(item => !changedIds.has(item?.id));
+      customInflight = customRequest("GET", "/api/custom-providers")
+        .then((data) => {
+          const updated = customItems.filter(
+            (item) => customRevisions.get(item.id) !== revisions.get(item.id),
+          );
+          const changedIds = new Set(updated.map((item) => item.id));
+          const incoming = (
+            Array.isArray(data?.providers) ? data.providers : []
+          ).filter((item) => !changedIds.has(item?.id));
           const before = [...customNames.entries()];
-          absorbCustomProviders([...incoming, ...updated].sort((left, right) => Number(left.createdAt || 0) - Number(right.createdAt || 0)));
+          absorbCustomProviders(
+            [...incoming, ...updated].sort(
+              (left, right) =>
+                Number(left.createdAt || 0) - Number(right.createdAt || 0),
+            ),
+          );
           customLoaded = true;
-          const changed = before.length !== customNames.size
-            || before.some(([id, name]) => customNames.get(id) !== name);
-          // 账号数据还没就绪（首次 refresh 未返回）时不补重绘：那会把列表容器里
-          // 的「正在加载…」覆盖成「暂无账号」，等 refresh 自己的那轮渲染即可
-          if (changed && window.wbApp?.getState?.()?.accounts?.accounts?.length) {
+          const changed =
+            before.length !== customNames.size ||
+            before.some(([id, name]) => customNames.get(id) !== name);
+          // 账号索引已就绪才补重绘：那之前列表容器里的「正在加载…」不能被覆盖成
+          // 「暂无账号」，等首次加载自己的那轮渲染即可
+          if (changed && accountsIndex !== null)
             window.wbAccountsView?.render?.();
-          }
           return customItems;
         })
-        .catch(error => {
-          console.warn('读取自定义提供商列表失败:', error.message);
+        .catch((error) => {
+          console.warn("读取自定义提供商列表失败:", error.message);
           return customItems;
         })
-        .finally(() => { customInflight = null; });
+        .finally(() => {
+          customInflight = null;
+        });
     }
     return customInflight;
   }
@@ -191,22 +276,22 @@
    * 表单各写一份：新增一种协议时值与文案只有一处要改。
    */
   const PROTOCOL_OPTIONS = [
-    { value: 'chat_completions', label: 'OpenAI - Chat Completions' },
-    { value: 'responses', label: 'OpenAI - Responses' },
-    { value: 'anthropic', label: 'Anthropic - Messages' },
-    { value: 'gemini', label: 'Google - Gemini' },
-    { value: 'images', label: 'OpenAI - Images (/images/generations)' },
-    { value: 'embeddings', label: 'OpenAI - Embeddings' },
-    { value: 'rerank', label: 'Rerank (/rerank)' },
-    { value: 'decisions', label: 'OpenAI - Decisions (/decisions)' },
-    { value: 'systemone', label: 'System One (/systemone)' },
+    { value: "chat_completions", label: "OpenAI - Chat Completions" },
+    { value: "responses", label: "OpenAI - Responses" },
+    { value: "anthropic", label: "Anthropic - Messages" },
+    { value: "gemini", label: "Google - Gemini" },
+    { value: "images", label: "OpenAI - Images (/images/generations)" },
+    { value: "embeddings", label: "OpenAI - Embeddings" },
+    { value: "rerank", label: "Rerank (/rerank)" },
+    { value: "decisions", label: "OpenAI - Decisions (/decisions)" },
+    { value: "systemone", label: "System One (/systemone)" },
   ];
 
   /** 按 id 取展示名：空值给空串、查不到就原样回显 id（调用方自行决定占位符） */
   function labelOf(id) {
-    const key = String(id ?? '').trim();
-    if (!key) return '';
-    const found = all().find(item => item.id === key);
+    const key = String(id ?? "").trim();
+    if (!key) return "";
+    const found = all().find((item) => item.id === key);
     if (found) return found.label;
     // 自定义提供商不在注册表摘要里：问自定义目录，再取不到才回显 id
     return customNames.get(key) || key;
@@ -215,13 +300,16 @@
   /** 拉一次 /api/session，只取 providers 摘要存进兜底副本（并发合并成一次） */
   function fetchProviders() {
     if (!inflight) {
-      inflight = api.getState()
-        .then(data => {
+      inflight = api
+        .getState()
+        .then((data) => {
           const list = normalize(data?.accounts?.providers);
           if (Array.isArray(data?.accounts?.providers)) fallback = list;
           return list;
         })
-        .finally(() => { inflight = null; });
+        .finally(() => {
+          inflight = null;
+        });
     }
     return inflight;
   }
@@ -240,7 +328,7 @@
       const fetched = await fetchProviders();
       return fetched.length ? fetched : all();
     } catch (error) {
-      console.warn('读取提供商列表失败:', error.message);
+      console.warn("读取提供商列表失败:", error.message);
       return all();
     }
   }
@@ -254,8 +342,10 @@
   };
   if (window.wbApp?.afterInitialLoad) {
     window.wbApp.afterInitialLoad(startCustomCatalog);
-  } else if (typeof requestAnimationFrame === 'function') {
-    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(startCustomCatalog, 0)));
+  } else if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => setTimeout(startCustomCatalog, 0)),
+    );
   } else {
     setTimeout(startCustomCatalog, 120);
   }
@@ -264,6 +354,10 @@
     all,
     labelOf,
     load,
+    // 账号索引（无账号数组的 /api/session 之后，按 id / provider 查账号都走这里）
+    indexAccounts,
+    ready,
+    countOf,
     // 自定义提供商目录（custom- 前缀）：列表缓存、刷新与通用管理 API 调用。
     // 添加 / 编辑表单与账号页的管理弹窗都从这里取数，保证同一份目录只有一处实现
     customList,
