@@ -105,7 +105,12 @@ pub fn save_workspace(
     }
     let mut priorities = Vec::new();
     if model.is_empty() {
-        let effective = routing_scope::materialize_profile_with(&visible, &available, model, &next.routing_profiles);
+        let effective = routing_scope::materialize_profile_with(
+            &visible,
+            &available,
+            model,
+            &next.routing_profiles,
+        );
         if let Some(profile) = &profile {
             let sorting = account_order::sorting(&visible, crate::server::logging::now_ms());
             let mut groups = account_order::manual_groups(&visible);
@@ -283,7 +288,9 @@ mod tests {
             providers: vec!["p1".into()],
             ..Default::default()
         };
-        profiles.models.insert("gpt-4o".into(), model_profile.clone());
+        profiles
+            .models
+            .insert("gpt-4o".into(), model_profile.clone());
         let custom_rev = revision(profiles.effective("gpt-4o"), settings, true);
         assert_ne!(base_rev, custom_rev);
 
@@ -297,18 +304,30 @@ mod tests {
             json!({ "id": "a1", "provider": "p1", "priority": 2 }),
         ];
         let eff_before = routing_scope::materialize_profile_with(
-            &accounts_before, &["p1".into()], "gpt-4o", &profiles,
+            &accounts_before,
+            &["p1".into()],
+            "gpt-4o",
+            &profiles,
         );
         let eff_after = routing_scope::materialize_profile_with(
-            &accounts_after, &["p1".into(), "p2".into()], "gpt-4o", &profiles,
+            &accounts_after,
+            &["p1".into(), "p2".into()],
+            "gpt-4o",
+            &profiles,
         );
         assert_ne!(eff_before.providers, eff_after.providers);
         assert_ne!(eff_before.account_order, eff_after.account_order);
-        assert_eq!(custom_rev, revision(profiles.effective("gpt-4o"), settings, true));
+        assert_eq!(
+            custom_rev,
+            revision(profiles.effective("gpt-4o"), settings, true)
+        );
 
         // 真实修改手动配置（如禁用提供商）时，revision 必须变化
         model_profile.disabled_providers.push("p1".into());
         profiles.models.insert("gpt-4o".into(), model_profile);
-        assert_ne!(custom_rev, revision(profiles.effective("gpt-4o"), settings, true));
+        assert_ne!(
+            custom_rev,
+            revision(profiles.effective("gpt-4o"), settings, true)
+        );
     }
 }

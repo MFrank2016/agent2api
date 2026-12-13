@@ -61,8 +61,11 @@ import {
   groupView,
   hiddenAccounts,
   installAccountsApi,
+  normalizeGroupFilter,
   normalizeProviderFilter,
   openBatchDialog,
+  providerGroupOf,
+  providerGroups,
   providerSummaryList,
   queryAllUsage,
   queryFailedUsage,
@@ -74,6 +77,7 @@ import {
   segmentCounts,
   setAllGroupsCollapsed,
   setAllPicked,
+  setGroupFilter,
   setProviderFilter,
   setSearchFilter,
   setSegmentFilter,
@@ -156,16 +160,18 @@ function requestRender(): void {
  */
 function syncHead(): void {
   const columns = visibleColumns();
-  const signature = `${tableEl ? "T" : "F"}|${columns.map((column) => `${column.key}:${column.align}`).join("|")}`;
+  const headerAlign = colHandle?.headerAlign?.() || "center";
+  const signature = `${tableEl ? "T" : "F"}|${headerAlign}|${columns.map((column) => `${column.key}:${column.align}`).join("|")}`;
   if (signature === headSignature) return;
   headSignature = signature;
   shared().wbColSettings?.syncStaticHead("accounts", tableEl);
-  // 把手要放在「不是最后一列」的格子上：它绝对定位在右缘（right: -4px），钉在表格
-  // 右缘会顶出一条横向滚动条。「哪一列在最后」是用户配置出来的，所以按渲染后的位置判。
+  // 末列把手往里让 4px（col-grip-end，right: 0），既能拖动最后一列又不会在表格右缘顶出横向滚动条。
   const ths = [...(tableEl?.querySelectorAll("thead th") || [])];
   ths.forEach((th, index) => {
     const grip = th.querySelector(".col-grip") as HTMLElement | null;
-    if (grip) grip.style.display = index === ths.length - 1 ? "none" : "";
+    if (!grip) return;
+    grip.style.display = "";
+    grip.classList.toggle("col-grip-end", index === ths.length - 1);
   });
 }
 
@@ -194,32 +200,101 @@ function AccountsPage() {
     () => hiddenDrawerRef.current?.open(),
     [],
   );
+  const customGroupSettings = providerGroups();
+  const hasCustomGroups = customGroupSettings.groups.length > 0;
+  const allProviderSummaries = providerSummaryList();
+  const matchedGroupProviders = React.useMemo(() => {
+    if (!hasCustomGroups || store.filter.group === "all")
+      return allProviderSummaries;
+    return allProviderSummaries.filter((item) => {
+      const assigned = providerGroupOf(item.id);
+      return store.filter.group === "__ungrouped__"
+        ? assigned === ""
+        : assigned === store.filter.group;
+    });
+  }, [
+    allProviderSummaries,
+    hasCustomGroups,
+    store.filter.group,
+    customGroupSettings,
+  ]);
+  const groupFilterOptions = React.useMemo(() => {
+    if (!hasCustomGroups) return [];
+    const counts = new Map<string, number>();
+    let ungrouped = 0;
+    for (const item of allProviderSummaries) {
+      const assigned = providerGroupOf(item.id);
+      if (assigned) counts.set(assigned, (counts.get(assigned) || 0) + 1);
+      else ungrouped += 1;
+    }
+    const options = [
+      {
+        value: "all",
+        label: t("全部分组（{n}）", { n: allProviderSummaries.length }),
+      },
+      ...customGroupSettings.groups.map((group) => ({
+        value: group.id,
+        label: t("{label}（{count}）", {
+          label: group.name,
+          count: counts.get(group.id) || 0,
+        }),
+      })),
+    ];
+    if (ungrouped > 0) {
+      options.push({
+        value: "__ungrouped__",
+        label: t("未分组（{n}）", { n: ungrouped }),
+      });
+    }
+    return options;
+  }, [hasCustomGroups, allProviderSummaries, customGroupSettings]);
   // groups = 要渲染的（当前筛选下一条都看不见的组不留空壳）；allGroups = 全部组，
   // 拼队列与「折叠 / 展开全部」都用它
   const { groups: filteredGroups, allGroups } = React.useMemo(
     () => groupView(usageEntryOf, tokenUsageOf),
-    [snapshotData, store.filter, store.sorting, usageRevision],
+    [
+      snapshotData,
+      store.filter,
+      store.sorting,
+      store.providerGroups,
+      usageRevision,
+    ],
   );
   // 限流维度的分段把「余额不足已跳过 / Token 限额已跳过」都算进已限流
   // （isLimitedNow 的口径），所以筛选与计数要带上余额与 Token 两份读数的查找口
   // —— 缓存每次 bump 后这里重算
   const localCounts = React.useMemo(
     () => segmentCounts(usageEntryOf, tokenUsageOf),
-    [snapshotData, store.filter, store.sorting, usageRevision],
+    [
+      snapshotData,
+      store.filter,
+      store.sorting,
+      store.providerGroups,
+      usageRevision,
+    ],
   );
   // 分页接口返回的 groups / counts 优先；session 摘要只是兜底
   const groupSource = serverGroups();
   /**
-   * 提供商下拉的选项：`全部（N）` + 每一家（含 0 条的家 —— 清单要完整）。
-   * 数字是**家底的读数**（这家名下有几个账号），不随另外两档分段收窄：
-   * 它与分段徽标回答的不是同一个问题 ——「这一家里有多少个」而不是「点进去能看到几条」，
-   * 于是「哪家有账号、各有多少」不切页就能看到（家数动态，这也是它用下拉不用分段的原因）。
+   * 提供商下拉的选项：`全部（N）` + 当前分组范围内的每一家（含 0 条的家 —— 清单要完整）。
    */
+  const scopedAccountCount = React.useMemo(
+    () => matchedGroupProviders.reduce((sum, item) => sum + item.count, 0),
+    [matchedGroupProviders],
+  );
   const providerOptions = [
-    { value: "all", label: t("全部（{n}）", { n: total }) },
+    {
+      value: "all",
+      label: t("全部（{n}）", {
+        n:
+          hasCustomGroups && store.filter.group !== "all"
+            ? scopedAccountCount
+            : total,
+      }),
+    },
   ].concat(
-    (providerSummaryList().length
-      ? providerSummaryList()
+    (allProviderSummaries.length
+      ? matchedGroupProviders
       : groupSource.map((group) => ({
           id: group.provider,
           label:
@@ -254,8 +329,6 @@ function AccountsPage() {
   const [remoteTotal, setRemoteTotal] = React.useState(shown.length);
   // 没有全量索引（新网关只给摘要）时，本地「可见行数」不是全部账号数 —— 分页以服务端
   // 的 displayTotal 为准，和 indexOnly 走同一条路。
-  // 没有全量索引（新网关只给摘要）时，本地「可见行数」不是全部账号数 —— 分页以服务端
-  // 的 displayTotal 为准，和 indexOnly 走同一条路。
   const serverDriven = Boolean(snapshotData?.indexOnly) || !all.length;
   const paging = useClientPaging(
     serverDriven ? remoteTotal : shown.length,
@@ -265,9 +338,22 @@ function AccountsPage() {
   const filterSignature = JSON.stringify(store.filter);
   const pageFilter = React.useRef(filterSignature);
   const filterChanged = pageFilter.current !== filterSignature;
+  const queryProviders = React.useMemo(() => {
+    if (store.filter.provider !== "all") return [store.filter.provider];
+    if (hasCustomGroups && store.filter.group !== "all") {
+      const ids = matchedGroupProviders.map((item) => item.id);
+      return ids.length ? ids : ["__empty_provider_group__"];
+    }
+    return [];
+  }, [
+    store.filter.provider,
+    store.filter.group,
+    hasCustomGroups,
+    matchedGroupProviders,
+  ]);
   const listQuery = {
     q: store.filter.q,
-    providers: store.filter.provider === "all" ? [] : [store.filter.provider],
+    providers: queryProviders,
     enabled: store.filter.enabled,
     limit: store.filter.limit,
     collapsed: [...store.collapsed],
@@ -407,21 +493,31 @@ function AccountsPage() {
   React.useEffect(() => {
     if (listRef.current) listRef.current.scrollTop = 0;
   }, [paging.page, paging.size]);
-  const [groupOrderOpen, setGroupOrderOpen] = React.useState(false);
-  const groupLocked = allGroups.length < 2 || store.filter.provider !== "all";
+  const [groupOrderState, setGroupOrderState] = React.useState<{
+    open: boolean;
+    focusProvider?: string;
+  }>({ open: false });
+  const openGroupOrder = React.useCallback((focusProvider?: string) => {
+    setGroupOrderState({ open: true, focusProvider });
+  }, []);
+  const groupLocked =
+    allGroups.length < 2 ||
+    store.filter.provider !== "all" ||
+    (hasCustomGroups && store.filter.group !== "all");
   const groupUnavailableMessage =
     allGroups.length < 2
       ? t("只有一个提供商，无需调整顺位")
-      : store.filter.provider !== "all"
-        ? t("当前只筛选了单个提供商，请先切回「全部」或使用「调整提供商顺序」")
+      : store.filter.provider !== "all" ||
+          (hasCustomGroups && store.filter.group !== "all")
+        ? t("当前按分组或提供商筛选中，请先切回「全部」或使用「分组与排序」")
         : filterActive()
-          ? t("当前筛选只显示了 1 个提供商，可清除筛选或使用「调整提供商顺序」")
+          ? t("当前筛选只显示了 1 个提供商，可清除筛选或使用「分组与排序」")
           : paging.paged
             ? t(
-                "当前页只显示了 1 个提供商，可折叠分组、每页选「全部」或使用「调整提供商顺序」",
+                "当前页只显示了 1 个提供商，可折叠分组、每页选「全部」或使用「分组与排序」",
               )
             : t(
-                "当前视口只显示了 1 个提供商，可先折叠分组或使用「调整提供商顺序」",
+                "当前视口只显示了 1 个提供商，可先折叠分组或使用「分组与排序」",
               );
   const groupGripLocked = groupLocked || groups.length < 2;
 
@@ -447,6 +543,7 @@ function AccountsPage() {
   // 存盘里筛的那一家已经不在摘要里（账号删光、家也删了）就复位成「全部」—— 否则下拉
   // 找不到那一项、回落显示「全部」，列表却仍按它过滤（见 store 的 normalizeProviderFilter）
   React.useEffect(() => {
+    normalizeGroupFilter();
     normalizeProviderFilter();
   }, [store.version]);
 
@@ -565,6 +662,7 @@ function AccountsPage() {
   const [filterOpen, setFilterOpen] = React.useState(false);
   /** 当前生效的筛选条数：给「筛选」按钮上的角标用，让用户知道列表被收窄了 */
   const activeFilterCount =
+    (hasCustomGroups && store.filter.group !== "all" ? 1 : 0) +
     (store.filter.provider !== "all" ? 1 : 0) +
     (String(store.filter.q || "").trim() ? 1 : 0) +
     (store.filter.enabled !== "all" ? 1 : 0) +
@@ -807,6 +905,30 @@ function AccountsPage() {
               是**动态**的（后端注册表加一家就多一项），分段按钮会随家数增长把工具条挤成
               一团；选项里带账号数（`WorkBuddy 国内版（14）`），于是「哪家有账号、各有多少」
               不用切页就能看到。取值与计数都以 store 为准（受控） */}
+            {/* 方案 B：已建自定义分组时，在提供商筛选左侧显示「分组」下拉框；未建分组时完全隐藏，零额外占位 */}
+            {hasCustomGroups ? (
+              <>
+                <div className="group" data-custom-group="1">
+                  <span className="label">{t("分组")}</span>
+                  <SearchableSelect
+                    value={store.filter.group}
+                    options={groupFilterOptions}
+                    onValueChange={setGroupFilter}
+                    displayValue={
+                      groupFilterOptions.find(
+                        (item) => item.value === store.filter.group,
+                      )?.label || t("全部分组")
+                    }
+                    searchPlaceholder={t("搜索分组…")}
+                    emptyHint={t("没有匹配的分组")}
+                    className="max-w-none min-w-0 w-full min-[768px]:max-w-[176px] min-[768px]:min-w-[116px] min-[768px]:w-auto"
+                    aria-label={t("按自定义分组筛选账号")}
+                  />
+                </div>
+                <div className="divider" data-custom-group-divider="1" />
+              </>
+            ) : null}
+
             <div className="group" data-provider-group="1">
               <span className="label">{t("提供商")}</span>
               <SearchableSelect
@@ -1086,10 +1208,10 @@ function AccountsPage() {
                 批量操作平时不出现，勾了账号才冒出来，扫一眼就知道右边那颗是「现在要做事了」 */}
             <Button
               variant="outline"
-              disabled={allGroups.length < 2}
-              onClick={() => setGroupOrderOpen(true)}
+              disabled={!allProviderSummaries.length && !allGroups.length}
+              onClick={() => openGroupOrder()}
             >
-              {t("调整提供商顺序")}
+              {t("分组与排序")}
             </Button>
             <HiddenAccountsEntry hidden={hidden} onOpen={openHiddenAccounts} />
             {/* 折叠是「只看某几家」的入口：一家几十条时，收起不关心的那些比筛选更顺手。
@@ -1243,6 +1365,7 @@ function AccountsPage() {
                     groupLocked={groupGripLocked}
                     groupLockTitle={groupUnavailableMessage}
                     showDailyBurn={showDailyBurn}
+                    onOpenGroupOrder={openGroupOrder}
                   />
                 )}
               </Table>
@@ -1283,8 +1406,11 @@ function AccountsPage() {
         />
       </Card>
       <AccountsDialogs />
-      {groupOrderOpen ? (
-        <AccountsGroupOrder onClose={() => setGroupOrderOpen(false)} />
+      {groupOrderState.open ? (
+        <AccountsGroupOrder
+          focusProvider={groupOrderState.focusProvider}
+          onClose={() => setGroupOrderState({ open: false })}
+        />
       ) : null}
       <HiddenAccountsDrawer ref={hiddenDrawerRef} hidden={hidden} />
     </>

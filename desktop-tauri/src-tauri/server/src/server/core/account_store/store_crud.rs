@@ -463,7 +463,7 @@ impl AccountStore {
             None => existing
                 .as_ref()
                 .map(StoredAccount::enabled)
-                .unwrap_or(true),
+                .unwrap_or_else(|| !crate::server::config::new_accounts_disabled_by_default()),
         };
         record.insert("enabled".to_string(), Value::Bool(enabled));
         record.insert("proxy".to_string(), resolved_proxy);
@@ -833,12 +833,16 @@ impl AccountStore {
         }
         if let Some(value) = object.get("checkinEnabled") {
             if !value.is_boolean() {
-                return Err(AccountStoreError::bad_request("checkinEnabled 必须是布尔值"));
+                return Err(AccountStoreError::bad_request(
+                    "checkinEnabled 必须是布尔值",
+                ));
             }
         }
         if let Some(value) = object.get("allowRouteSkip") {
             if !value.is_boolean() {
-                return Err(AccountStoreError::bad_request("allowRouteSkip 必须是布尔值"));
+                return Err(AccountStoreError::bad_request(
+                    "allowRouteSkip 必须是布尔值",
+                ));
             }
         }
         if let Some(value) = object.get("maxConcurrent") {
@@ -883,10 +887,9 @@ impl AccountStore {
         }
         if !include_user_agent {
             patch.remove("userAgent");
-        } else if patch
-            .get("userAgent")
-            .is_some_and(|value| value.is_null() || value.as_str().is_some_and(|s| s.trim().is_empty()))
-        {
+        } else if patch.get("userAgent").is_some_and(|value| {
+            value.is_null() || value.as_str().is_some_and(|s| s.trim().is_empty())
+        }) {
             patch.remove("userAgent");
         }
         if patch.is_empty() {
@@ -1021,12 +1024,18 @@ impl AccountStore {
 
         if let Some(value) = patch.get("checkinEnabled") {
             let Some(next) = value.as_bool() else {
-                return Err(AccountStoreError::bad_request("checkinEnabled 必须是布尔值"));
+                return Err(AccountStoreError::bad_request(
+                    "checkinEnabled 必须是布尔值",
+                ));
             };
             let current = record.checkin_enabled();
             if next != current {
                 record.set_checkin_enabled(next);
-                changes.push(if next { "已开启签到".to_string() } else { "已关闭签到".to_string() });
+                changes.push(if next {
+                    "已开启签到".to_string()
+                } else {
+                    "已关闭签到".to_string()
+                });
             }
         }
 
@@ -1175,8 +1184,13 @@ impl AccountStore {
             // 该家是否允许覆盖由 `user_agent::provider_overridable` 回答，不允许的家忽略旧客户端提交的值。
             // 校验口径（1 KiB、无控制字符）在 `client::catalog::normalize_user_agent_override` 里。
             // 空串 / null = 清除；不允许覆盖的提供商忽略旧客户端提交的值。
-            let next = crate::server::core::user_agent::normalize_override(&record.provider(), value)?;
-            let current = record.get("userAgent").and_then(Value::as_str).unwrap_or("").to_string();
+            let next =
+                crate::server::core::user_agent::normalize_override(&record.provider(), value)?;
+            let current = record
+                .get("userAgent")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             if next != current {
                 if next.is_empty() {
                     record.remove("userAgent");
@@ -1515,7 +1529,11 @@ mod tests {
         let changes = AccountStore::apply_patch(&mut record, &zero, |_| Ok(None)).unwrap();
         assert_eq!(
             changes,
-            vec!["请求速率上限 → 不限", "账号上限 → 不限", "排队上限 → 不排队"]
+            vec![
+                "请求速率上限 → 不限",
+                "账号上限 → 不限",
+                "排队上限 → 不排队"
+            ]
         );
         assert_eq!(record.get("maxRpm").and_then(Value::as_u64), Some(0));
         assert_eq!(record.get("maxAccounts").and_then(Value::as_u64), Some(0));
@@ -1557,7 +1575,10 @@ mod tests {
             .unwrap()
             .clone();
         let changes = AccountStore::apply_patch(&mut record, &patch, no_holder).unwrap();
-        assert_eq!(changes, vec!["请求速率上限 → 40 次/分", "超速最长等待 → 30 秒"]);
+        assert_eq!(
+            changes,
+            vec!["请求速率上限 → 40 次/分", "超速最长等待 → 30 秒"]
+        );
         assert_eq!(record.get("maxRpm"), Some(&Value::from(40)));
         assert_eq!(record.get("rpmWaitSeconds"), Some(&Value::from(30)));
 
@@ -1567,12 +1588,18 @@ mod tests {
             .unwrap()
             .clone();
         let changes_zero = AccountStore::apply_patch(&mut record, &patch_zero, no_holder).unwrap();
-        assert_eq!(changes_zero, vec!["请求速率上限 → 不限", "超速最长等待 → 不等待"]);
+        assert_eq!(
+            changes_zero,
+            vec!["请求速率上限 → 不限", "超速最长等待 → 不等待"]
+        );
 
         // 越界与非法类型返回 400
         let too_high_rpm = json!({ "maxRpm": 100_001 }).as_object().unwrap().clone();
         assert!(AccountStore::apply_patch(&mut record, &too_high_rpm, no_holder).is_err());
-        let too_high_wait = json!({ "rpmWaitSeconds": 301 }).as_object().unwrap().clone();
+        let too_high_wait = json!({ "rpmWaitSeconds": 301 })
+            .as_object()
+            .unwrap()
+            .clone();
         assert!(AccountStore::apply_patch(&mut record, &too_high_wait, no_holder).is_err());
         let negative_rpm = json!({ "maxRpm": -1 }).as_object().unwrap().clone();
         assert!(AccountStore::apply_patch(&mut record, &negative_rpm, no_holder).is_err());

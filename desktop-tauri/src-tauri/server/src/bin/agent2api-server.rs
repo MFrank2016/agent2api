@@ -191,6 +191,9 @@ fn print_help() {
 }
 
 fn main() -> ExitCode {
+    // 崩溃现场（issue #463）：`panic = "abort"` 下进程会无声秒退，
+    // 这条钩子让 panic 位置先落进日志再 abort。必须排在所有子命令分支之前。
+    agent2api_server::server::crash_report::install();
     // 订阅辅助进程（Claude/ChatGPT/Codex 的本地助手）先于参数解析：
     // 它由订阅链路自己以固定参数拉起，不需要也不应走 CLI 校验。
     if std::env::args_os().nth(1).is_some_and(|arg| {

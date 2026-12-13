@@ -368,6 +368,10 @@ export type SettingsBridge = {
   importAccounts(): Promise<ImportResult | null | undefined>;
   getRetention(): Promise<unknown>;
   saveRetention(patch: Record<string, number | boolean>): Promise<unknown>;
+  getConfig?(): Promise<Record<string, unknown> | null>;
+  saveConfig?(
+    payload: Record<string, unknown>,
+  ): Promise<Record<string, unknown> | null>;
   getRetry(): Promise<unknown>;
   saveRetry(patch: Record<string, unknown>): Promise<unknown>;
   getTimeouts(): Promise<unknown>;
@@ -422,7 +426,9 @@ export type SettingsBridge = {
   saveCaptchaSetting(
     patch: CaptchaPatch,
   ): Promise<CaptchaSetting | null | undefined>;
-  /** 面板账户信息（设置页「账户」分类）；未注册时 registered=false */
+  saveCaptchaSetting(
+    patch: CaptchaPatch,
+  ): Promise<CaptchaSetting | null | undefined>;
   getPanelAccount(): Promise<PanelAccount | null | undefined>;
   /** 改密码：要求旧密码；成功后后端撤销其他会话链，本会话保留 */
   changePanelPassword(

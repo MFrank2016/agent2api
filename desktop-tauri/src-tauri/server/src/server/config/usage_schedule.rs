@@ -100,16 +100,36 @@ pub struct UsageScheduleSettings {
     pub shared_egress_stagger_seconds: i64,
 }
 
-fn default_active_recheck_enabled() -> bool { DEFAULT_ACTIVE_RECHECK_ENABLED }
-fn default_active_window_minutes() -> i64 { DEFAULT_ACTIVE_WINDOW_MINUTES }
-fn default_active_recheck_seconds() -> i64 { DEFAULT_ACTIVE_RECHECK_SECONDS }
-fn default_active_settle_seconds() -> i64 { DEFAULT_ACTIVE_SETTLE_SECONDS }
-fn default_idle_throttle_enabled() -> bool { DEFAULT_IDLE_THROTTLE_ENABLED }
-fn default_idle_min_interval_minutes() -> i64 { DEFAULT_IDLE_MIN_INTERVAL_MINUTES }
-fn default_shared_egress_idle_min_minutes() -> i64 { DEFAULT_SHARED_EGRESS_IDLE_MIN_MINUTES }
-fn default_disabled_min_interval_minutes() -> i64 { DEFAULT_DISABLED_MIN_INTERVAL_MINUTES }
-fn default_shared_egress_stagger_enabled() -> bool { DEFAULT_SHARED_EGRESS_STAGGER_ENABLED }
-fn default_shared_egress_stagger_seconds() -> i64 { DEFAULT_SHARED_EGRESS_STAGGER_SECONDS }
+fn default_active_recheck_enabled() -> bool {
+    DEFAULT_ACTIVE_RECHECK_ENABLED
+}
+fn default_active_window_minutes() -> i64 {
+    DEFAULT_ACTIVE_WINDOW_MINUTES
+}
+fn default_active_recheck_seconds() -> i64 {
+    DEFAULT_ACTIVE_RECHECK_SECONDS
+}
+fn default_active_settle_seconds() -> i64 {
+    DEFAULT_ACTIVE_SETTLE_SECONDS
+}
+fn default_idle_throttle_enabled() -> bool {
+    DEFAULT_IDLE_THROTTLE_ENABLED
+}
+fn default_idle_min_interval_minutes() -> i64 {
+    DEFAULT_IDLE_MIN_INTERVAL_MINUTES
+}
+fn default_shared_egress_idle_min_minutes() -> i64 {
+    DEFAULT_SHARED_EGRESS_IDLE_MIN_MINUTES
+}
+fn default_disabled_min_interval_minutes() -> i64 {
+    DEFAULT_DISABLED_MIN_INTERVAL_MINUTES
+}
+fn default_shared_egress_stagger_enabled() -> bool {
+    DEFAULT_SHARED_EGRESS_STAGGER_ENABLED
+}
+fn default_shared_egress_stagger_seconds() -> i64 {
+    DEFAULT_SHARED_EGRESS_STAGGER_SECONDS
+}
 
 impl Default for UsageScheduleSettings {
     fn default() -> Self {
@@ -147,52 +167,88 @@ pub struct UsageSchedulePatch {
 
 impl UsageScheduleSettings {
     pub fn apply(mut self, patch: UsageSchedulePatch) -> Self {
-        if let Some(value) = patch.active_recheck_enabled { self.active_recheck_enabled = value; }
-        if let Some(value) = patch.active_window_minutes { self.active_window_minutes = value; }
-        if let Some(value) = patch.active_recheck_seconds { self.active_recheck_seconds = value; }
-        if let Some(value) = patch.active_settle_seconds { self.active_settle_seconds = value; }
-        if let Some(value) = patch.idle_throttle_enabled { self.idle_throttle_enabled = value; }
-        if let Some(value) = patch.idle_min_interval_minutes { self.idle_min_interval_minutes = value; }
-        if let Some(value) = patch.shared_egress_idle_min_minutes { self.shared_egress_idle_min_minutes = value; }
-        if let Some(value) = patch.disabled_mode { self.disabled_mode = value; }
-        if let Some(value) = patch.disabled_min_interval_minutes { self.disabled_min_interval_minutes = value; }
-        if let Some(value) = patch.shared_egress_stagger_enabled { self.shared_egress_stagger_enabled = value; }
-        if let Some(value) = patch.shared_egress_stagger_seconds { self.shared_egress_stagger_seconds = value; }
+        if let Some(value) = patch.active_recheck_enabled {
+            self.active_recheck_enabled = value;
+        }
+        if let Some(value) = patch.active_window_minutes {
+            self.active_window_minutes = value;
+        }
+        if let Some(value) = patch.active_recheck_seconds {
+            self.active_recheck_seconds = value;
+        }
+        if let Some(value) = patch.active_settle_seconds {
+            self.active_settle_seconds = value;
+        }
+        if let Some(value) = patch.idle_throttle_enabled {
+            self.idle_throttle_enabled = value;
+        }
+        if let Some(value) = patch.idle_min_interval_minutes {
+            self.idle_min_interval_minutes = value;
+        }
+        if let Some(value) = patch.shared_egress_idle_min_minutes {
+            self.shared_egress_idle_min_minutes = value;
+        }
+        if let Some(value) = patch.disabled_mode {
+            self.disabled_mode = value;
+        }
+        if let Some(value) = patch.disabled_min_interval_minutes {
+            self.disabled_min_interval_minutes = value;
+        }
+        if let Some(value) = patch.shared_egress_stagger_enabled {
+            self.shared_egress_stagger_enabled = value;
+        }
+        if let Some(value) = patch.shared_egress_stagger_seconds {
+            self.shared_egress_stagger_seconds = value;
+        }
         self
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if !(MIN_ACTIVE_WINDOW_MINUTES..=MAX_ACTIVE_WINDOW_MINUTES).contains(&self.active_window_minutes) {
+        if !(MIN_ACTIVE_WINDOW_MINUTES..=MAX_ACTIVE_WINDOW_MINUTES)
+            .contains(&self.active_window_minutes)
+        {
             return Err(format!(
                 "活跃时间窗口必须是 {MIN_ACTIVE_WINDOW_MINUTES}~{MAX_ACTIVE_WINDOW_MINUTES} 分钟的整数"
             ));
         }
-        if !(MIN_ACTIVE_RECHECK_SECONDS..=MAX_ACTIVE_RECHECK_SECONDS).contains(&self.active_recheck_seconds) {
+        if !(MIN_ACTIVE_RECHECK_SECONDS..=MAX_ACTIVE_RECHECK_SECONDS)
+            .contains(&self.active_recheck_seconds)
+        {
             return Err(format!(
                 "调用后补查间隔必须是 {MIN_ACTIVE_RECHECK_SECONDS}~{MAX_ACTIVE_RECHECK_SECONDS} 秒的整数"
             ));
         }
-        if !(MIN_ACTIVE_SETTLE_SECONDS..=MAX_ACTIVE_SETTLE_SECONDS).contains(&self.active_settle_seconds) {
+        if !(MIN_ACTIVE_SETTLE_SECONDS..=MAX_ACTIVE_SETTLE_SECONDS)
+            .contains(&self.active_settle_seconds)
+        {
             return Err(format!(
                 "调用落账缓冲必须是 {MIN_ACTIVE_SETTLE_SECONDS}~{MAX_ACTIVE_SETTLE_SECONDS} 秒的整数"
             ));
         }
-        if !(MIN_IDLE_INTERVAL_MINUTES..=MAX_IDLE_INTERVAL_MINUTES).contains(&self.idle_min_interval_minutes) {
+        if !(MIN_IDLE_INTERVAL_MINUTES..=MAX_IDLE_INTERVAL_MINUTES)
+            .contains(&self.idle_min_interval_minutes)
+        {
             return Err(format!(
                 "空闲最短刷新间隔必须是 {MIN_IDLE_INTERVAL_MINUTES}~{MAX_IDLE_INTERVAL_MINUTES} 分钟的整数"
             ));
         }
-        if !(MIN_IDLE_INTERVAL_MINUTES..=MAX_IDLE_INTERVAL_MINUTES).contains(&self.shared_egress_idle_min_minutes) {
+        if !(MIN_IDLE_INTERVAL_MINUTES..=MAX_IDLE_INTERVAL_MINUTES)
+            .contains(&self.shared_egress_idle_min_minutes)
+        {
             return Err(format!(
                 "同出口空闲最短间隔必须是 {MIN_IDLE_INTERVAL_MINUTES}~{MAX_IDLE_INTERVAL_MINUTES} 分钟的整数"
             ));
         }
-        if !(MIN_DISABLED_INTERVAL_MINUTES..=MAX_DISABLED_INTERVAL_MINUTES).contains(&self.disabled_min_interval_minutes) {
+        if !(MIN_DISABLED_INTERVAL_MINUTES..=MAX_DISABLED_INTERVAL_MINUTES)
+            .contains(&self.disabled_min_interval_minutes)
+        {
             return Err(format!(
                 "已禁用账号最短间隔必须是 {MIN_DISABLED_INTERVAL_MINUTES}~{MAX_DISABLED_INTERVAL_MINUTES} 分钟的整数"
             ));
         }
-        if !(MIN_SHARED_EGRESS_STAGGER_SECONDS..=MAX_SHARED_EGRESS_STAGGER_SECONDS).contains(&self.shared_egress_stagger_seconds) {
+        if !(MIN_SHARED_EGRESS_STAGGER_SECONDS..=MAX_SHARED_EGRESS_STAGGER_SECONDS)
+            .contains(&self.shared_egress_stagger_seconds)
+        {
             return Err(format!(
                 "同出口错峰间隔必须是 {MIN_SHARED_EGRESS_STAGGER_SECONDS}~{MAX_SHARED_EGRESS_STAGGER_SECONDS} 秒的整数"
             ));
@@ -222,7 +278,11 @@ pub(crate) fn from_raw(raw: &Map<String, Value>) -> UsageScheduleSettings {
         .and_then(DisabledAccountScheduleMode::parse)
         .unwrap_or(DisabledAccountScheduleMode::Throttle);
     UsageScheduleSettings {
-        active_recheck_enabled: bool_or_default(obj, "activeRecheckEnabled", DEFAULT_ACTIVE_RECHECK_ENABLED),
+        active_recheck_enabled: bool_or_default(
+            obj,
+            "activeRecheckEnabled",
+            DEFAULT_ACTIVE_RECHECK_ENABLED,
+        ),
         active_window_minutes: int_or_default(
             obj,
             "activeWindowMinutes",
@@ -244,7 +304,11 @@ pub(crate) fn from_raw(raw: &Map<String, Value>) -> UsageScheduleSettings {
             MAX_ACTIVE_SETTLE_SECONDS,
             DEFAULT_ACTIVE_SETTLE_SECONDS,
         ),
-        idle_throttle_enabled: bool_or_default(obj, "idleThrottleEnabled", DEFAULT_IDLE_THROTTLE_ENABLED),
+        idle_throttle_enabled: bool_or_default(
+            obj,
+            "idleThrottleEnabled",
+            DEFAULT_IDLE_THROTTLE_ENABLED,
+        ),
         idle_min_interval_minutes: int_or_default(
             obj,
             "idleMinIntervalMinutes",
@@ -333,11 +397,17 @@ mod tests {
         assert_eq!(parsed.active_settle_seconds, DEFAULT_ACTIVE_SETTLE_SECONDS);
         assert!(!parsed.idle_throttle_enabled);
         assert_eq!(parsed.idle_min_interval_minutes, 45);
-        assert_eq!(parsed.shared_egress_idle_min_minutes, DEFAULT_SHARED_EGRESS_IDLE_MIN_MINUTES);
+        assert_eq!(
+            parsed.shared_egress_idle_min_minutes,
+            DEFAULT_SHARED_EGRESS_IDLE_MIN_MINUTES
+        );
         assert_eq!(parsed.disabled_mode, DisabledAccountScheduleMode::Skip);
         assert_eq!(parsed.disabled_min_interval_minutes, 90);
         assert!(!parsed.shared_egress_stagger_enabled);
-        assert_eq!(parsed.shared_egress_stagger_seconds, DEFAULT_SHARED_EGRESS_STAGGER_SECONDS);
+        assert_eq!(
+            parsed.shared_egress_stagger_seconds,
+            DEFAULT_SHARED_EGRESS_STAGGER_SECONDS
+        );
     }
 
     #[test]

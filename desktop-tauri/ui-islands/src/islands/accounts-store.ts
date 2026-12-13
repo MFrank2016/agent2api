@@ -3,13 +3,18 @@ import type { AccountListGroup } from "../../../ui-shared/accounts-list";
 import { cachedAccount } from "./accounts-list-api";
 
 import {
+  errorMessage,
   shared,
+  toast,
   type AccountRecord,
   type AccountsSnapshot,
   type AccountSorting,
   type HiddenAccountProvider,
   type HiddenAccountsSummary,
+  type ProviderCustomGroup,
+  type ProviderGroupsSettings,
 } from "./accounts-shared";
+import { t } from "../i18n";
 import {
   accountGroups,
   filterCounts,
@@ -81,6 +86,8 @@ export type AccountsStore = {
   groupSort: Readonly<Record<string, GroupSortRule[]>>;
   sorting: AccountSorting | null;
   sortBusy: boolean;
+  /** 提供商自定义分组（优先取本地最新保存值，缺省从快照读取） */
+  providerGroups: ProviderGroupsSettings | null;
 };
 
 /* ─── 跨次启动的记忆键 ───────────────────────── */
@@ -160,6 +167,7 @@ function loadGroupSort(): Record<string, GroupSortRule[]> {
  */
 function loadFilter(): AccountFilter {
   const defaults: AccountFilter = {
+    group: "all",
     provider: "all",
     enabled: "all",
     limit: "all",
@@ -168,6 +176,7 @@ function loadFilter(): AccountFilter {
   const stored =
     shared().wbFilterMemory?.load(FILTERS_KEY, defaults) || defaults;
   return {
+    group: String(stored.group || "all"),
     provider: String(stored.provider || "all"),
     enabled: String(stored.enabled || "all"),
     limit: String(stored.limit || "all"),
@@ -240,6 +249,7 @@ let store: AccountsStore = {
   groupSort: loadGroupSort(),
   sorting: null,
   sortBusy: false,
+  providerGroups: null,
 };
 
 const listeners = new Set<() => void>();
@@ -455,7 +465,14 @@ export function groupView(
   }
   const allGroups = accountGroups(
     allAccounts(),
-    (account) => matchesFilter(account, store.filter, usageOf, tokenUsageOf),
+    (account) =>
+      matchesFilter(
+        account,
+        store.filter,
+        usageOf,
+        tokenUsageOf,
+        providerGroupOf,
+      ),
     usageOf,
     tokenUsageOf,
     groupSortRules,
@@ -477,7 +494,13 @@ function pageGroups(
   tokenUsageOf?: TokenUsageLookup,
 ): GroupView {
   const kept = pageRecords.filter((account) =>
-    matchesFilter(account, store.filter, usageOf, tokenUsageOf),
+    matchesFilter(
+      account,
+      store.filter,
+      usageOf,
+      tokenUsageOf,
+      providerGroupOf,
+    ),
   );
   const summaries = serverGroups();
   const byProvider = new Map(summaries.map((group) => [group.provider, group]));
@@ -563,7 +586,13 @@ export function segmentCounts(
 ): Record<string, number> {
   // 有全量索引：本地按同一份口径数；没有（新网关）：用服务端按当前筛选给的 counts
   if (allAccounts().length) {
-    return filterCounts(allAccounts(), store.filter, usageOf, tokenUsageOf);
+    return filterCounts(
+      allAccounts(),
+      store.filter,
+      usageOf,
+      tokenUsageOf,
+      providerGroupOf,
+    );
   }
   const counts = serverCounts();
   return {
@@ -574,6 +603,103 @@ export function segmentCounts(
     normal: Number(counts.normal) || 0,
     limited: Number(counts.limited) || 0,
   };
+}
+
+/* ─── 提供商自定义分组 ─────────────────────────── */
+
+export const PROVIDER_GROUP_COLORS: ReadonlyArray<{
+  key: string;
+  label: string;
+  hex: string;
+}> = [
+  { key: "blue", label: "蓝色", hex: "#2563eb" },
+  { key: "emerald", label: "绿色", hex: "#10b981" },
+  { key: "amber", label: "琥珀", hex: "#f59e0b" },
+  { key: "violet", label: "紫色", hex: "#8b5cf6" },
+  { key: "rose", label: "玫红", hex: "#f43f5e" },
+  { key: "slate", label: "灰蓝", hex: "#64748b" },
+];
+
+export function providerGroupColorHex(color: string | undefined): string {
+  return (
+    PROVIDER_GROUP_COLORS.find((item) => item.key === color)?.hex ?? "#2563eb"
+  );
+}
+
+const EMPTY_PROVIDER_GROUPS: ProviderGroupsSettings = {
+  groups: [],
+  assignments: {},
+};
+
+export function providerGroups(): ProviderGroupsSettings {
+  const source = store.providerGroups || snapshot()?.providerGroups;
+  if (!source || !Array.isArray(source.groups)) return EMPTY_PROVIDER_GROUPS;
+  return {
+    groups: source.groups,
+    assignments:
+      source.assignments && typeof source.assignments === "object"
+        ? source.assignments
+        : {},
+  };
+}
+
+export function providerGroupOf(provider: string): string {
+  if (!provider) return "";
+  const settings = providerGroups();
+  const assigned = settings.assignments[provider] || "";
+  if (!assigned) return "";
+  return settings.groups.some((group) => group.id === assigned) ? assigned : "";
+}
+
+export function providerGroupMeta(
+  provider: string,
+): ProviderCustomGroup | null {
+  const groupId = providerGroupOf(provider);
+  if (!groupId) return null;
+  return providerGroups().groups.find((group) => group.id === groupId) || null;
+}
+
+export function acceptProviderGroups(
+  next: ProviderGroupsSettings | null | undefined,
+): void {
+  if (!next || !Array.isArray(next.groups)) return;
+  patch({
+    providerGroups: {
+      groups: next.groups,
+      assignments:
+        next.assignments && typeof next.assignments === "object"
+          ? next.assignments
+          : {},
+    },
+  });
+}
+
+export async function saveProviderGroups(
+  next: ProviderGroupsSettings,
+): Promise<boolean> {
+  const api = shared().workbuddyDesktop;
+  if (!api?.saveProviderGroups) {
+    toast(t("提供商分组保存接口不可用，请更新网关后重试"), "err");
+    return false;
+  }
+  try {
+    const saved = await api.saveProviderGroups(next);
+    const normalized: ProviderGroupsSettings =
+      saved && Array.isArray(saved.groups)
+        ? { groups: saved.groups, assignments: saved.assignments || {} }
+        : next;
+    const snap = snapshot();
+    if (snap) snap.providerGroups = normalized;
+    patch({ providerGroups: normalized });
+    normalizeGroupFilter();
+    return true;
+  } catch (error) {
+    toast(
+      t("保存提供商分组失败：{message}", { message: errorMessage(error) }),
+      "err",
+    );
+    return false;
+  }
 }
 
 /**
@@ -603,8 +729,9 @@ export function seats(): Map<string, { position: number; total: number }> {
 /* ─── 筛选 ─────────────────────────────────── */
 
 function persistFilter(): void {
-  // 只落 provider / enabled / limit：搜索词（q）是一次性的动作，不跨次启动（见 loadFilter）
+  // 只落 group / provider / enabled / limit：搜索词（q）是一次性的动作，不跨次启动（见 loadFilter）
   shared().wbFilterMemory?.save(FILTERS_KEY, {
+    group: store.filter.group,
     provider: store.filter.provider,
     enabled: store.filter.enabled,
     limit: store.filter.limit,
@@ -615,6 +742,21 @@ function persistFilter(): void {
 export function setSearchFilter(value: string): void {
   if (store.filter.q === value) return;
   patch({ filter: { ...store.filter, q: value } });
+}
+
+/** 自定义分组下拉：'all' / '__ungrouped__' / 某个 groupId。切换分组时若当前提供商不属于新分组，自动重置提供商为「全部」 */
+export function setGroupFilter(value: string): void {
+  const group = value || "all";
+  if (store.filter.group === group) return;
+  let nextProvider = store.filter.provider;
+  if (nextProvider !== "all" && group !== "all") {
+    const assigned = providerGroupOf(nextProvider);
+    const matched =
+      group === "__ungrouped__" ? assigned === "" : assigned === group;
+    if (!matched) nextProvider = "all";
+  }
+  patch({ filter: { ...store.filter, group, provider: nextProvider } });
+  persistFilter();
 }
 
 /** 提供商下拉：'all' 或某个 provider id。与两档分段同一档的偏好，落盘 + 重绘 */
@@ -646,6 +788,7 @@ export function setSegmentFilter(
 /** 有没有任何筛选 / 搜索在生效（顺序锁定与「清除筛选」提示共用这一条口径） */
 export function filterActive(): boolean {
   return (
+    store.filter.group !== "all" ||
     store.filter.provider !== "all" ||
     store.filter.enabled !== "all" ||
     store.filter.limit !== "all" ||
@@ -659,14 +802,39 @@ export function setUsageFailedOnly(next: boolean): void {
   patch({ usageFailedOnly: next });
 }
 
-/** 一键复位：搜索词 + 三个筛选档位（提供商 / 状态 / 限额）。
+/** 一键复位：搜索词 + 筛选档位（分组 / 提供商 / 状态 / 限额）。
  *  筛选状态下列表被裁过，顺序拖不动 —— 想调整时点它 */
 export function clearFilter(): void {
   patch({
-    filter: { provider: "all", enabled: "all", limit: "all", q: "" },
+    filter: {
+      group: "all",
+      provider: "all",
+      enabled: "all",
+      limit: "all",
+      q: "",
+    },
     usageFailedOnly: false,
   });
   persistFilter();
+}
+
+/** 当前选中的分组已被删或尚未建立任何分组时复位为「全部」。 */
+export function normalizeGroupFilter(): void {
+  const group = store.filter.group;
+  if (group === "all") return;
+  const settings = providerGroups();
+  if (!settings.groups.length) {
+    patch({ filter: { ...store.filter, group: "all" } });
+    persistFilter();
+    return;
+  }
+  if (
+    group !== "__ungrouped__" &&
+    !settings.groups.some((item) => item.id === group)
+  ) {
+    patch({ filter: { ...store.filter, group: "all" } });
+    persistFilter();
+  }
 }
 
 /**
