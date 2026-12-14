@@ -85,14 +85,9 @@ pub(super) async fn execute_single_target_for_parallel(
 
     let direct = match ctx.proxy_override {
         Some(override_proxy) => override_proxy.is_direct(),
-        None => {
-            target
-                .account
-                .as_ref()
-                .and_then(|account| account.pointer("/proxy/source"))
-                .and_then(Value::as_str)
-                == Some("direct")
-        }
+        None => target.account.as_ref().is_some_and(|account| {
+            crate::server::core::proxies::is_direct_config(account.get("proxy"))
+        }),
     };
     crate::server::core::plugin_host::account_egress::select(
         &target.provider,

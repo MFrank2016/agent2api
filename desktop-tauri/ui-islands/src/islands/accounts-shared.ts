@@ -150,6 +150,7 @@ export type BatchAccountsPayload = {
   maxConcurrent?: number;
   maxRpm?: number;
   rpmWaitSeconds?: number;
+  codexServiceTier?: string;
   usageQuery?: UsageQuerySettings;
   limiterGroups?: LimiterGroup[];
   limiters?: LimiterRule[];
@@ -298,6 +299,7 @@ export type AccountRecord = {
    */
   queueLimit?: number;
   rpmWaitSeconds?: number;
+  codexServiceTier?: string;
   allowRouteSkip?: boolean;
   checkinAt?: number;
   /**

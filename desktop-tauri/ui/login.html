@@ -101,21 +101,21 @@
           window.workbuddyDesktop.platform !== "web"
         ) {
           document.write(
-            '<script src="i18n/combined/' + locale + '.js?v=3.6.2-beta.2"><\/script>',
+            '<script src="i18n/combined/' + locale + '.js?v=3.6.10"><\/script>',
           );
         } else {
           document.write(
-            '<script src="i18n/' + locale + '/login.js?v=3.6.2-beta.2"><\/script>',
+            '<script src="i18n/' + locale + '/login.js?v=3.6.10"><\/script>',
           );
           document.write(
-            '<script src="i18n/' + locale + '/accounts.js?v=3.6.2-beta.2"><\/script>',
+            '<script src="i18n/' + locale + '/accounts.js?v=3.6.10"><\/script>',
           );
         }
       })();
     </script>
     <!-- 组件库产物（ui-kit + Tailwind，由 ui-islands 构建）：与主面板同一份。
        页面外壳的取值也改走它的 --ui-* 令牌，不再自己硬编码一套深色变量。 -->
-    <link rel="stylesheet" href="islands/ui.css?v=3.6.2-beta.2" />
+    <link rel="stylesheet" href="islands/ui.css?v=3.6.10" />
     <style>
       /* 样式表里只留 html/body 与第三方 widget 的样式：卡片、品牌区、表单都由 React 岛
        （ui-islands/src/islands/login-page.tsx）用组件库的工具类渲染。 */
@@ -199,7 +199,7 @@
       正在加载登录界面…
       <noscript><br />请启用 JavaScript 后重试。</noscript>
     </div>
-    <script src="islands/login.js?v=3.6.2-beta.2"></script>
+    <script src="islands/login.js?v=3.6.10"></script>
     <script>
       (function () {
         var boot = document.getElementById("login-boot");
@@ -218,7 +218,7 @@
     <!-- 机器人校验组件（自定义元素定义，协议见 server::altcha 与文件头注释）。
        必须排在下面那段内联脚本之前：脚本挂在元素上的 verified/expired 监听、
        以及提交失败时的 reset() 都要求元素已经升级完成。 -->
-    <script src="panel-captcha.js?v=3.6.2-beta.2"></script>
+    <script src="panel-captcha.js?v=3.6.10"></script>
     <script>
       (function () {
         "use strict";
@@ -433,7 +433,14 @@
         var oauthSection = $("oauth-section");
         var oauthGoogleBtn = $("oauth-google");
         var oauthGithubBtn = $("oauth-github");
+        var oauthOidcBtn = $("oauth-oidc");
+        var oauthOidcLabel = $("oauth-oidc-label");
         var oauthBusy = false;
+        function setOauthDisabled(disabled) {
+          if (oauthGoogleBtn) oauthGoogleBtn.disabled = disabled;
+          if (oauthGithubBtn) oauthGithubBtn.disabled = disabled;
+          if (oauthOidcBtn) oauthOidcBtn.disabled = disabled;
+        }
 
         function completeLoginSuccess(data) {
           var hasTokens =
@@ -614,12 +621,33 @@
                 gatewayBase: result[1],
               });
               var oauth = data.oauth || {};
-              if (!isSetup && oauthSection && (oauth.google || oauth.github)) {
+              if (
+                !isSetup &&
+                oauthSection &&
+                (oauth.google || oauth.github || oauth.oidc)
+              ) {
                 oauthSection.style.display = "";
                 if (oauthGoogleBtn)
                   oauthGoogleBtn.style.display = oauth.google ? "" : "none";
                 if (oauthGithubBtn)
                   oauthGithubBtn.style.display = oauth.github ? "" : "none";
+                if (oauthOidcBtn) {
+                  oauthOidcBtn.style.display = oauth.oidc ? "" : "none";
+                  if (oauthOidcLabel) {
+                    var oidcName =
+                      typeof oauth.oidcName === "string" && oauth.oidcName.trim()
+                        ? oauth.oidcName.trim()
+                        : "";
+                    oauthOidcLabel.textContent =
+                      oidcName && oidcName !== "OIDC"
+                        ? window.wbI18n
+                          ? window.wbI18n.t("使用 {name} 登录", {
+                              name: oidcName,
+                            })
+                          : "使用 " + oidcName + " 登录"
+                        : t("使用 OIDC 账号登录");
+                  }
+                }
               }
               statusKnown = true;
             })
@@ -762,8 +790,7 @@
             return;
           }
           oauthBusy = true;
-          if (oauthGoogleBtn) oauthGoogleBtn.disabled = true;
-          if (oauthGithubBtn) oauthGithubBtn.disabled = true;
+          setOauthDisabled(true);
           var currentState = "";
           Promise.all([probeDone, gatewayReady])
             .then(function (results) {
@@ -802,8 +829,7 @@
                 if (Date.now() - startedAt > 180000) {
                   clearInterval(timer);
                   oauthBusy = false;
-                  if (oauthGoogleBtn) oauthGoogleBtn.disabled = false;
-                  if (oauthGithubBtn) oauthGithubBtn.disabled = false;
+                  setOauthDisabled(false);
                   errorEl.textContent = "第三方登录超时，请重试";
                   return;
                 }
@@ -835,15 +861,13 @@
                             completeLoginSuccess(ex.payload.data);
                           } else {
                             oauthBusy = false;
-                            if (oauthGoogleBtn) oauthGoogleBtn.disabled = false;
-                            if (oauthGithubBtn) oauthGithubBtn.disabled = false;
+                            setOauthDisabled(false);
                             errorEl.textContent = "换取登录会话失败，请重试";
                           }
                         });
                     } else {
                       oauthBusy = false;
-                      if (oauthGoogleBtn) oauthGoogleBtn.disabled = false;
-                      if (oauthGithubBtn) oauthGithubBtn.disabled = false;
+                      setOauthDisabled(false);
                       errorEl.textContent =
                         (data && data.error) || "第三方登录失败";
                     }
@@ -853,8 +877,7 @@
             })
             .catch(function (err) {
               oauthBusy = false;
-              if (oauthGoogleBtn) oauthGoogleBtn.disabled = false;
-              if (oauthGithubBtn) oauthGithubBtn.disabled = false;
+              setOauthDisabled(false);
               errorEl.textContent =
                 (err && err.message) || "无法发起第三方登录";
             });
@@ -867,6 +890,10 @@
         if (oauthGithubBtn)
           oauthGithubBtn.addEventListener("click", function () {
             startOauthLogin("github");
+          });
+        if (oauthOidcBtn)
+          oauthOidcBtn.addEventListener("click", function () {
+            startOauthLogin("oidc");
           });
 
         // capture：先于官方 widget 的 form 集成逻辑跑，未验证时给出明确提示

@@ -1,6 +1,7 @@
 {
   "+ 添加请求头": "+ Add header",
   "AI 账号授权方式": "AI account authorization method",
+  "Codex 推理速度档位": "Codex reasoning speed tier",
   "Header 值": "Header value",
   "Header 名称，如 X-Tenant-Id": "Header name, e.g. X-Tenant-Id",
   "OpenAI 兼容填到 /v1；Anthropic / Gemini 填根地址": "For OpenAI-compatible use /v1; for Anthropic / Gemini use the root URL",
@@ -126,6 +127,7 @@
   "自定义请求头最多配置 {max} 条": "Up to {max} custom headers are allowed",
   "自定义请求头的名称与值都不能为空": "Both header name and value are required",
   "要修改连接地址或协议？": "Need to change the connection address or protocol?",
+  "覆盖该账号的转发速度与切号默认档位（Fast 约 2×、Ultrafast 约 6× 消耗）。": "Overrides this account's forwarding speed and default switch tier (Fast uses about 2×, Ultrafast about 6× the quota).",
   "设置当前账号访问上游的出网方式。": "Choose how this account connects to the upstream service.",
   "设置账号名称、启用状态与转发行为。": "Set the account name, enabled state, and forwarding behavior.",
   "访问令牌": "Access Token",

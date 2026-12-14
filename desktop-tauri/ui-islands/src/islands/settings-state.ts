@@ -151,6 +151,8 @@ export type AppState = {
   hardwareAcceleration: boolean;
   floatIslandEnabled: boolean;
   floatIslandLaunchOnly: boolean;
+  showTrayIcon: boolean;
+  hideDockWhenMinimized: boolean;
   /** 本机在局域网里的 IP（查不到为 null，地址展示退化为占位符） */
   lanIp: string | null;
   /** 网关端口（0 = 还没查到），拼局域网地址用 */
@@ -527,6 +529,8 @@ const INITIAL: SettingsSnapshot = {
     hardwareAcceleration: true,
     floatIslandEnabled: false,
     floatIslandLaunchOnly: false,
+    showTrayIcon: true,
+    hideDockWhenMinimized: false,
     lanIp: null,
     port: 0,
     adminRegistered: null,
@@ -796,6 +800,8 @@ export function renderSettings(data?: unknown): void {
     hardwareAcceleration: record.hardwareAcceleration !== false,
     floatIslandEnabled: record.floatIslandEnabled === true,
     floatIslandLaunchOnly: record.floatIslandLaunchOnly === true,
+    showTrayIcon: record.showTrayIcon !== false,
+    hideDockWhenMinimized: record.hideDockWhenMinimized === true,
   });
 }
 
@@ -848,7 +854,9 @@ export async function saveToggle(
     | "autostart"
     | "lightweight"
     | "floatIsland"
-    | "floatIslandLaunchOnly",
+    | "floatIslandLaunchOnly"
+    | "showTrayIcon"
+    | "hideDockWhenMinimized",
   next: boolean,
 ): Promise<void> {
   if (busyScope) {
@@ -856,6 +864,9 @@ export async function saveToggle(
     return;
   }
   const previous = snapshot.app;
+  // macOS 隐藏托盘图标后轻量模式与「隐藏程序坞图标」都失去宿主，一并关掉
+  const nextShowTrayIcon =
+    kind === "showTrayIcon" ? next : previous.showTrayIcon;
   const patch: AppSettings = {
     closeToTray: kind === "tray" ? next : previous.closeToTray,
     autostart: kind === "autostart" ? next : previous.autostart,
@@ -863,12 +874,22 @@ export async function saveToggle(
     // 全量覆盖的 patch 里原样带上磁盘现值，避免把它悄悄抹掉
     lanAccess: previous.lanAccess,
     lanPanel: previous.lanPanel,
-    lightweightMode: kind === "lightweight" ? next : previous.lightweightMode,
+    lightweightMode: !nextShowTrayIcon
+      ? false
+      : kind === "lightweight"
+        ? next
+        : previous.lightweightMode,
     hardwareAcceleration: previous.hardwareAcceleration,
     floatIslandEnabled:
       kind === "floatIsland" ? next : previous.floatIslandEnabled,
     floatIslandLaunchOnly:
       kind === "floatIslandLaunchOnly" ? next : previous.floatIslandLaunchOnly,
+    showTrayIcon: nextShowTrayIcon,
+    hideDockWhenMinimized: !nextShowTrayIcon
+      ? false
+      : kind === "hideDockWhenMinimized"
+        ? next
+        : previous.hideDockWhenMinimized,
   };
   beginBusy("app");
   publishApp(patch);
@@ -881,7 +902,11 @@ export async function saveToggle(
           ? t("桌面灵动岛悬浮窗")
           : kind === "floatIslandLaunchOnly"
             ? t("启动时仅显示灵动岛")
-            : t("关闭窗口时最小化到托盘");
+            : kind === "showTrayIcon"
+              ? t("显示顶部菜单栏托盘图标")
+              : kind === "hideDockWhenMinimized"
+                ? t("隐藏到托盘时隐藏程序坞图标")
+                : t("关闭窗口时最小化到托盘");
   try {
     const api = shared().workbuddyDesktop;
     if (!api) throw new Error(t("主进程桥不可用"));

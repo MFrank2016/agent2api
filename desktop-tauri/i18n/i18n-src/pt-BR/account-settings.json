@@ -1,6 +1,7 @@
 {
   "+ 添加请求头": "+ Adicionar cabeçalho",
   "AI 账号授权方式": "Método de autorização de contas de IA",
+  "Codex 推理速度档位": "Nível de velocidade de raciocínio do Codex",
   "Header 值": "Valor do cabeçalho",
   "Header 名称，如 X-Tenant-Id": "Nome do cabeçalho, ex.: X-Tenant-Id",
   "OpenAI 兼容填到 /v1；Anthropic / Gemini 填根地址": "Compatível com OpenAI: preencha até /v1; Anthropic / Gemini: preencha o endereço raiz",
@@ -126,6 +127,7 @@
   "自定义请求头最多配置 {max} 条": "São permitidos no máximo {max} cabeçalhos personalizados",
   "自定义请求头的名称与值都不能为空": "O nome e o valor do cabeçalho personalizado não podem ficar vazios",
   "要修改连接地址或协议？": "Precisa alterar o endereço ou o protocolo de conexão?",
+  "覆盖该账号的转发速度与切号默认档位（Fast 约 2×、Ultrafast 约 6× 消耗）。": "Sobrescreve a velocidade de encaminhamento e o nível padrão de troca desta conta (Fast usa cerca de 2×, Ultrafast cerca de 6× da cota).",
   "设置当前账号访问上游的出网方式。": "Escolha como esta conta se conecta ao serviço upstream.",
   "设置账号名称、启用状态与转发行为。": "Defina o nome, o estado de ativação e o comportamento de encaminhamento da conta.",
   "访问令牌": "Token de acesso",

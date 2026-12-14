@@ -14,6 +14,11 @@ import {
   Input,
   NavList,
   NavItem,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   Sidebar,
   Switch,
   Field,
@@ -221,6 +226,10 @@ export function AccountSettingsDialog({
         : RPM_WAIT_DEFAULT,
     ),
   );
+  // Codex 推理速度档位（空串 = 跟随默认）
+  const [codexTierDraft, setCodexTierDraft] = React.useState(() =>
+    String(account?.codexServiceTier || ""),
+  );
   const [accountsCapDraft, setAccountsCapDraft] = React.useState(() =>
     String(Number(account?.maxAccounts) || 0),
   );
@@ -244,6 +253,7 @@ export function AccountSettingsDialog({
     concDraft,
     rpmDraft,
     rpmWaitDraft,
+    codexTierDraft,
     noAuthDraft,
     accountsCapDraft,
     queueDraft,
@@ -430,6 +440,7 @@ export function AccountSettingsDialog({
       concDraft !== before.concDraft ||
       rpmDraft !== before.rpmDraft ||
       rpmWaitDraft !== before.rpmWaitDraft ||
+      codexTierDraft !== before.codexTierDraft ||
       accountsCapDraft !== before.accountsCapDraft ||
       queueDraft !== before.queueDraft,
     credential:
@@ -907,6 +918,11 @@ export function AccountSettingsDialog({
       // 空串 = 清除自定义 UA（后端 `apply_patch` 把空串解释成「回到该家默认」）。
       // 只在真的改了时带上，避免每次保存都多一条「User-Agent → 默认」的变更日志。
       const nextUserAgent = userAgent.trim();
+      const codexTierPatch =
+        providerOf(target) === "codex-subscription" &&
+        codexTierDraft !== String(target.codexServiceTier || "")
+          ? { codexServiceTier: codexTierDraft }
+          : {};
       const saved = await updateAccountConfirmed(id, {
         ...(nextName !== target.name ? { name: nextName } : {}),
         ...(uaEditable && nextUserAgent !== (target.userAgent || "").trim()
@@ -917,6 +933,7 @@ export function AccountSettingsDialog({
         proxy,
         ...balancePatch,
         ...planPatch,
+        ...codexTierPatch,
         ...credentialPatch,
         ...concPatch,
         ...limitPatch,
@@ -1377,6 +1394,52 @@ export function AccountSettingsDialog({
                                 setRpmWaitDraft(event.currentTarget.value)
                               }
                             />
+                          </Field>
+                        ) : null}
+                        {providerOf(account) === "codex-subscription" ? (
+                          <Field className="acct-dlg-concurrency">
+                            <div>
+                              <FieldLabel>{t("Codex 推理速度档位")}</FieldLabel>
+                              <FieldDescription>
+                                {t(
+                                  "覆盖该账号的转发速度与切号默认档位（Fast 约 2×、Ultrafast 约 6× 消耗）。",
+                                )}
+                              </FieldDescription>
+                            </div>
+                            <Select
+                              value={codexTierDraft || "__follow__"}
+                              onValueChange={(v) =>
+                                setCodexTierDraft(
+                                  !v || v === "__follow__" ? "" : v,
+                                )
+                              }
+                            >
+                              <SelectTrigger className="w-[180px]">
+                                <SelectValue>
+                                  {codexTierDraft === "priority"
+                                    ? t("快速 (Fast)")
+                                    : codexTierDraft === "ultrafast"
+                                      ? t("超高速 (Ultrafast)")
+                                      : codexTierDraft === "default"
+                                        ? t("标准 (Standard)")
+                                        : t("跟随默认")}
+                                </SelectValue>
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="__follow__">
+                                  {t("跟随默认")}
+                                </SelectItem>
+                                <SelectItem value="default">
+                                  {t("标准 (Standard)")}
+                                </SelectItem>
+                                <SelectItem value="priority">
+                                  {t("快速 (Fast)")}
+                                </SelectItem>
+                                <SelectItem value="ultrafast">
+                                  {t("超高速 (Ultrafast)")}
+                                </SelectItem>
+                              </SelectContent>
+                            </Select>
                           </Field>
                         ) : null}
                       </SettingGroup>

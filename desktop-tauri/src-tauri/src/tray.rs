@@ -14,7 +14,7 @@ use std::sync::Mutex;
 
 use tauri::{
     AppHandle, Emitter, Manager,
-    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
+    menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, MenuItemKind, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
@@ -27,6 +27,7 @@ const MENU_FLOAT_ISLAND: &str = "tray-float-island";
 const MENU_RESET_UI: &str = "tray-reset-ui";
 const MENU_CHECK_UPDATE: &str = "tray-check-update";
 const MENU_QUIT: &str = "tray-quit";
+const MACOS_MENU_QUIT: &str = "macos-app-quit";
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 const MENU_COMPATIBILITY: &str = "tray-compatibility";
 
@@ -134,10 +135,64 @@ fn build_menu(app: &AppHandle, locale: Locale) -> tauri::Result<Menu<tauri::Wry>
 
 /// 前端每次词典初始化和语言切换都会调用。托盘尚未创建时无副作用。
 pub(crate) fn refresh_menu(app: &AppHandle) -> tauri::Result<()> {
+    refresh_macos_app_menu(app);
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return Ok(());
     };
     tray.set_menu(Some(build_menu(app, native_ui::current())?))
+}
+
+/// 在 macOS 上基于默认应用菜单替换末尾的原生 Quit（Cmd+Q）为自定义菜单项：
+/// 保留所有原生菜单与复制/粘贴等系统快捷键，同时让 Cmd+Q 走协调退出以优雅停机并清运行标记（issue #893）。
+pub(crate) fn install_macos_app_menu(app: &AppHandle) -> tauri::Result<()> {
+    let menu = Menu::default(app)?;
+    if let Some(MenuItemKind::Submenu(app_submenu)) = menu.items()?.into_iter().next() {
+        let items = app_submenu.items()?;
+        if matches!(items.last(), Some(MenuItemKind::Predefined(_))) {
+            let _ = app_submenu.remove_at(items.len() - 1)?;
+            let quit = MenuItem::with_id(
+                app,
+                MACOS_MENU_QUIT,
+                native_ui::text(TextKey::TrayQuit),
+                true,
+                Some("CmdOrCtrl+Q"),
+            )?;
+            app_submenu.append(&quit)?;
+        }
+    }
+    app.set_menu(menu)?;
+    Ok(())
+}
+
+fn refresh_macos_app_menu(app: &AppHandle) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let Some(menu) = app.menu() else {
+        return;
+    };
+    let Ok(items) = menu.items() else {
+        return;
+    };
+    if let Some(MenuItemKind::Submenu(app_submenu)) = items.into_iter().next() {
+        if let Some(MenuItemKind::MenuItem(quit)) = app_submenu.get(MACOS_MENU_QUIT) {
+            let _ = quit.set_text(native_ui::text(TextKey::TrayQuit));
+        }
+    }
+}
+
+pub(crate) fn handle_app_menu_event(app: &AppHandle, event: &MenuEvent) {
+    if event.id().as_ref() != MACOS_MENU_QUIT {
+        return;
+    }
+    let state = app.state::<AppState>();
+    if crate::exit::early_failure(&state) {
+        crate::exit::early_exit(app);
+    } else if !crate::exit::exit_in_flight(&state) {
+        let _ = crate::exit::request_quit(app, 0);
+    } else {
+        crate::exit::show_failure(app);
+    }
 }
 
 /// 创建托盘图标。应用启动时调用一次即可。
@@ -181,6 +236,52 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     builder.build(app)?;
     Ok(())
 }
+
+/// 按设置切换系统托盘图标的显示/隐藏（仅 macOS 支持动态隐藏顶部菜单栏图标）。
+#[cfg(target_os = "macos")]
+pub fn set_visible(app: &AppHandle, visible: bool) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if visible {
+            if handle.tray_by_id(TRAY_ID).is_none() {
+                if let Err(error) = create(&handle) {
+                    eprintln!("[tray] 重新创建托盘图标失败: {error}");
+                }
+            }
+        } else if handle.tray_by_id(TRAY_ID).is_some() {
+            let _ = handle.remove_tray_by_id(TRAY_ID);
+            if let Ok(mut guard) = FLOAT_ISLAND_MENU_ITEM.lock() {
+                *guard = None;
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_visible(_app: &AppHandle, _visible: bool) {}
+
+/// 同步 macOS 底部程序坞（Dock）图标显隐：
+/// 仅在同时开启「显示顶部菜单栏托盘图标」与「隐藏到托盘时隐藏程序坞图标」，
+/// 且主窗口当前不可见时切换为 Accessory 隐藏程序坞图标；其余情况保持 Regular。
+#[cfg(target_os = "macos")]
+pub fn sync_macos_dock_visibility(app: &AppHandle, main_window_visible: bool) {
+    let state = app.state::<AppState>();
+    let hide_dock = !main_window_visible
+        && state.window.show_tray_icon()
+        && state.window.hide_dock_when_minimized();
+    let policy = if hide_dock {
+        tauri::ActivationPolicy::Accessory
+    } else {
+        tauri::ActivationPolicy::Regular
+    };
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let _ = handle.set_activation_policy(policy);
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn sync_macos_dock_visibility(_app: &AppHandle, _main_window_visible: bool) {}
 
 /// 显示并聚焦主窗口。窗口可能处于「隐藏」「最小化」两种状态，
 /// 也可能在轻量模式下已被销毁 —— 三种都要能恢复：
