@@ -104,14 +104,6 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
         "routedAccountId": routed,
         "defaultModel": snapshot.default_model(),
         "proxies": proxies_summary(),
-        // 模型目录真值（对照 server.mjs 802-804 的字段形状 {id, name, isDefault, credits}）。
-        // 来源是**聚合目录**（`providers::catalog::session_models`），与 `GET /v1/models`
-        // 同一份合并结果：界面上的模型清单必须等于客户端能拿到的清单，否则用户会照着一个
-        // 路由不到的模型名去调（改造前这里只读 workbuddy 单家，另三家在界面上不可见）。
-        // 每条另带 provider / providerLabel，供网关页按家分组。
-        "models": crate::server::core::blocking::in_place(|| {
-            crate::server::core::providers::catalog::session_models(state.store())
-        }),
         // 启动期的历史统计整理是否还在后台跑（模型维度回填 / 来源维度回填 /
         // 保留期裁剪）。界面可据此显示一条轻提示；它不影响账号与转发。
         "maintenance": { "running": state.startup_maintenance_running() },
@@ -134,6 +126,12 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
         "providerIconsRev": provider_icons_rev,
         "pluginStartup": plugin_startup,
     });
+    // 账号页只读 lastRequestModel 字符串，不消费模型目录（1.45MB）；其它页面仍按需取完整目录。
+    if !index_only {
+        payload["models"] = json!(crate::server::core::blocking::in_place(|| {
+            crate::server::core::providers::catalog::session_models(state.store())
+        }));
+    }
     if icons_unchanged {
         payload["providerIconsUnchanged"] = Value::Bool(true);
     } else {
