@@ -100,6 +100,8 @@ pub fn summary_meta(store: &AccountStore) -> Value {
     let mut snapshot = store.account_list_snapshot_with(false, true, true, booting, &cooldowns);
     let now = crate::server::logging::now_ms();
     let mut counts = AccountCounts::default();
+    let sources = limiter::sources::facts();
+    let counters = limiter::counter::facts();
     for account in cached.public_accounts.iter().filter(|account| {
         super::account_store::store_view::account_list_visible(
             routing::provider_of(account),
@@ -107,13 +109,7 @@ pub fn summary_meta(store: &AccountStore) -> Value {
         )
     }) {
         let cooldown = cooldowns.cooldown_for(routing::provider_of(account), "", now);
-        let limited = limited_with_cooldown(
-            account,
-            cooldown.as_ref(),
-            &limiter::sources::facts(),
-            &limiter::counter::facts(),
-            now,
-        );
+        let limited = limited_with_cooldown(account, cooldown.as_ref(), &sources, &counters, now);
         count(&mut counts, account, limited);
     }
     snapshot["summary"] = json!(counts);
