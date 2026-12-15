@@ -9,6 +9,8 @@
 //!   POST   /api/accounts/current        把账号置顶（仅调整全局优先级）{ id }
 //!   POST   /api/accounts/batch          批量操作（见 accounts_batch.rs）
 //!                                       enable / disable / proxy / concurrency / usageQuery / limiters / remove
+//!   POST   /api/accounts/batch-import   批量导入自定义提供商账号 { providerId, keys, namePrefix?, enabled? }
+//!                                       （见 accounts_batch.rs 的 batch_import）
 //!   POST   /api/accounts/reorder        整队重排（分组模式）{ queue: [id, …] }
 //!   POST   /api/accounts/refresh        刷新指定（或当前）账号的 token { id? }
 //!   POST   /api/accounts/refresh-expiring 刷新**全部**已过期/临期的账号凭证（批量）
@@ -432,6 +434,9 @@ pub async fn dispatch(
         ("POST", "import") => return import_accounts(&state, body).await,
         ("POST", "current") => return set_current(&state, body).await,
         ("POST", "batch") => return batch_accounts(&state, body).await,
+        ("POST", "batch-import") => {
+            return super::accounts_batch::batch_import(&state, body).await
+        }
         ("POST", "retired/remove") => return remove_retired_accounts(&state, body),
         // 整队重排（账号页分组模式：拖组 / 拖行之后把新顺序整条交上来）
         ("POST", "reorder") => return reorder_accounts(&state, body).await,

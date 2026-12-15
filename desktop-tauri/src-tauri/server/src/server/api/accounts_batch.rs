@@ -5,9 +5,12 @@ use axum::response::Response;
 use serde_json::{json, Map, Value};
 
 use super::accounts::{parse_json_body, store_error};
+use crate::server::core::account_store::store_util::token_tail_of;
 use crate::server::errors::management_error;
 use crate::server::http::ok_json;
 use crate::server::ServerState;
+
+const MAX_BATCH_IMPORT_KEYS: usize = 500;
 
 pub async fn batch_accounts(state: &ServerState, body: &Bytes) -> Response {
     let payload = match parse_json_body(&body, "请求内容不是有效 JSON") {
@@ -113,5 +116,160 @@ pub async fn batch_accounts(state: &ServerState, body: &Bytes) -> Response {
             ok_json(Value::Object(merged))
         }
         Err(error) => store_error(error),
+    }
+}
+
+struct BatchImportInput {
+    provider_id: String,
+    keys: Vec<String>,
+    name_prefix: Option<String>,
+    enabled: Option<bool>,
+}
+
+fn parse_batch_import(payload: &Value) -> Result<BatchImportInput, Response> {
+    let provider_id = payload
+        .get("providerId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if provider_id.is_empty() {
+        return Err(management_error(400, "缺少 providerId"));
+    }
+    if !crate::server::core::custom_providers::is_custom_provider_id(&provider_id) {
+        return Err(management_error(
+            400,
+            format!("不是已注册的自定义提供商 id: {provider_id}"),
+        ));
+    }
+    let Some(raw_keys) = payload.get("keys").and_then(Value::as_array) else {
+        return Err(management_error(400, "keys 必须是字符串数组"));
+    };
+    if raw_keys.is_empty() {
+        return Err(management_error(400, "keys 不能为空"));
+    }
+    if raw_keys.len() > MAX_BATCH_IMPORT_KEYS {
+        return Err(management_error(
+            400,
+            format!("keys 数量超过上限（最多 {MAX_BATCH_IMPORT_KEYS} 条）"),
+        ));
+    }
+    let keys = raw_keys
+        .iter()
+        .map(|item| item.as_str().map(str::trim).unwrap_or("").to_string())
+        .collect();
+    let name_prefix = payload
+        .get("namePrefix")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let enabled = payload.get("enabled").and_then(Value::as_bool);
+    Ok(BatchImportInput {
+        provider_id,
+        keys,
+        name_prefix,
+        enabled,
+    })
+}
+
+pub async fn batch_import(state: &ServerState, body: &Bytes) -> Response {
+    let payload = match parse_json_body(body, "请求内容不是有效 JSON") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let input = match parse_batch_import(&payload) {
+        Ok(input) => input,
+        Err(response) => return response,
+    };
+
+    let store = state.store();
+    let mut added = 0usize;
+    let mut skipped = 0usize;
+    let mut failed = 0usize;
+    let mut failures: Vec<Value> = Vec::new();
+    for (index, key) in input.keys.iter().enumerate() {
+        let tail = token_tail_of(key);
+        let name = input
+            .name_prefix
+            .as_ref()
+            .map(|prefix| format!("{prefix}-{:03}", index + 1));
+        let result =
+            store.add_custom_account(&input.provider_id, &json!({ "apiKey": key }), name.as_deref());
+        let upsert = match result {
+            Ok(upsert) => upsert,
+            Err(error) => {
+                failed += 1;
+                failures.push(json!({
+                    "index": index,
+                    "tokenTail": tail,
+                    "message": error.message,
+                }));
+                continue;
+            }
+        };
+        if let Some(flag) = input.enabled {
+            let account_id = upsert
+                .account
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if let Err(error) =
+                store.apply_initial_account_settings(&account_id, &json!({ "enabled": flag }), false)
+            {
+                failed += 1;
+                failures.push(json!({
+                    "index": index,
+                    "tokenTail": tail,
+                    "message": error.message,
+                }));
+                continue;
+            }
+        }
+        if upsert.created {
+            added += 1;
+        } else {
+            skipped += 1;
+        }
+    }
+    ok_json(json!({
+        "added": added,
+        "skipped": skipped,
+        "failed": failed,
+        "failures": failures,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::StatusCode;
+
+    #[test]
+    fn batch_import_rejects_empty_keys() {
+        let error = parse_batch_import(&json!({ "providerId": "custom-x", "keys": [] }))
+            .err()
+            .expect("空 keys 应被拒绝");
+        assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn batch_import_rejects_too_many_keys() {
+        let keys: Vec<Value> = (0..=MAX_BATCH_IMPORT_KEYS)
+            .map(|i| Value::String(format!("k{i}")))
+            .collect();
+        let error = parse_batch_import(&json!({ "providerId": "custom-x", "keys": keys }))
+            .err()
+            .expect("超限 keys 应被拒绝");
+        assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn batch_import_rejects_non_custom_provider() {
+        let error = parse_batch_import(&json!({ "providerId": "workbuddy", "keys": ["k1"] }))
+            .err()
+            .expect("非自定义提供商应被拒绝");
+        assert_eq!(error.status(), StatusCode::BAD_REQUEST);
     }
 }
