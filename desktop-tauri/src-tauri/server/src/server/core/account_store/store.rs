@@ -218,7 +218,7 @@ impl AccountStore {
         let (cached_revision, cached_visibility, at, value) = cache.as_ref()?;
         (*cached_revision == revision
             && *cached_visibility == visibility
-            && at.elapsed() < Duration::from_secs(2))
+            && at.elapsed() < Duration::from_secs(30))
         .then(|| value.clone())
     }
 

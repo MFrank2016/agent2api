@@ -212,9 +212,9 @@ impl AccountStore {
         self.list_snapshot(Visibility::UserFacing)
     }
 
-    /// 账号快照的短窗口缓存：同一份账号数据（revision 不变）在 2 秒内被列表、
-    /// 健康检查、路由与后台扫描各读一遍时只读一次库 —— 全量读 330 行并逐条
-    /// AES 解密是数百毫秒到数秒，重复做会把 tokio 工作线程吃满、拖慢 /health。
+    /// 账号快照的短窗口缓存：同一份账号数据（revision 不变）在 30 秒内命中
+    /// 上次构造结果（复用 `routing_snapshot` 的增量缓存后构建已快，但 1700+
+    /// 条的全量过滤/排序与序列化仍重，每次请求重做会让列表接口吃满 CPU）。
     /// 账号写入会推进 revision，所以缓存不会让刚改完的账号读不到。
     fn list_snapshot(&self, visibility: Visibility) -> Value {
         if let Some(value) = self.cached_list_snapshot(visibility) {
