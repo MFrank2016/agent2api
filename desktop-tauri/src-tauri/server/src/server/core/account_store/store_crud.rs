@@ -49,7 +49,6 @@ use crate::server::core::account_store::store_util::{
     js_string, number_or, object_or_empty, optional_text, pick_token, token_tail_of,
     truncate_chars, value_or, value_or_nullish,
 };
-use crate::server::core::account_store::store_view::Visibility;
 use crate::server::core::account_store::MAX_TOKEN_LENGTH;
 use crate::server::core::endpoints::resolve_edition;
 use crate::server::core::limiter;
@@ -713,7 +712,7 @@ impl AccountStore {
                 "currentAccountId": Self::pick_current(&state.accounts)
                     .map(|record| Value::String(record.id().to_string()))
                     .unwrap_or(Value::Null),
-                "list": self.snapshot(&state, Visibility::UserFacing),
+                "list": self.list_visible_accounts(),
             }));
         }
 
@@ -741,10 +740,7 @@ impl AccountStore {
             "currentAccountId": current_id,
         });
         if let Some(object) = result.as_object_mut() {
-            object.insert(
-                "list".to_string(),
-                self.snapshot(&state, Visibility::UserFacing),
-            );
+            object.insert("list".to_string(), self.list_visible_accounts());
         }
         Ok(result)
     }
@@ -1438,7 +1434,7 @@ impl AccountStore {
             return Ok(json!({
                 "moved": false,
                 "reason": if down { "已是最后一位" } else { "已是第一位" },
-                "list": self.snapshot(&state, Visibility::UserFacing),
+                "list": self.list_visible_accounts(),
             }));
         }
 
@@ -1493,7 +1489,7 @@ impl AccountStore {
                 "name": theirs_name,
                 "newPriority": mine,
             },
-            "list": self.snapshot(&state, Visibility::UserFacing),
+            "list": self.list_visible_accounts(),
         }))
     }
 }

@@ -34,7 +34,7 @@ fn workspace_json(state: &ServerState, model: Option<String>) -> Value {
     let store = state.store();
     let guard = store.guard();
     let account_state = store.load(&guard);
-    let account_snapshot = store.snapshot(&account_state, crate::server::core::account_store::store_view::Visibility::UserFacing);
+    let account_snapshot = store.snapshot(&store.routing_snapshot(), crate::server::core::account_store::store_view::Visibility::UserFacing);
     let (profiles, base_settings) = config::routing_snapshot();
     let legacy_global_participation = config::routing_workspace::global_accounts::legacy_snapshot(profiles.global.as_ref(), &account_state.accounts);
     drop(guard);

@@ -53,7 +53,7 @@ fn view(state: &ServerState, snapshot: &ParallelPolicySnapshot) -> Value {
     let guard = store.guard();
     let account_state = store.load(&guard);
     let account_snapshot = store.snapshot(
-        &account_state,
+        &store.routing_snapshot(),
         crate::server::core::account_store::store_view::Visibility::UserFacing,
     );
     let (profiles, _base_settings) = crate::server::config::routing_snapshot();

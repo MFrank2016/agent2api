@@ -16,13 +16,14 @@
 //!
 //! 这些方法仍是 `impl AccountStore` 的分块（同一个类型，跨文件不改变可见性）。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 
 use super::usage_settings::usage_query_public;
-use crate::server::core::account_store::state::{AccountState, StoredAccount};
-use crate::server::core::account_store::store::{forwards_requests, AccountStore};
+use crate::server::core::account_store::state::StoredAccount;
+use crate::server::core::account_store::store::{forwards_requests, route_order_key, AccountStore};
 use crate::server::core::account_store::store_crud::{
     MAX_ACCOUNTS_LIMIT, MAX_QUEUE_LIMIT, MAX_RPM_LIMIT,
 };
@@ -199,8 +200,7 @@ impl AccountStore {
     /// 上就给出**，前端不必再发第二个请求。计数是各 provider 的账号**总数**
     /// （含禁用账号）—— 与分组标题显示的「N 个账号」口径一致。
     pub fn list_accounts(&self) -> Value {
-        let state = self.read_state();
-        self.snapshot(&state, Visibility::All)
+        self.list_snapshot(Visibility::All)
     }
 
     /// 界面用的账号快照：**只含此刻真的能用的那些家**（判据见 [`account_visible`]）。
@@ -220,7 +220,7 @@ impl AccountStore {
         if let Some(value) = self.cached_list_snapshot(visibility) {
             return value;
         }
-        let value = self.snapshot(&self.read_state(), visibility);
+        let value = self.snapshot(&self.routing_snapshot(), visibility);
         self.store_list_snapshot(visibility, &value);
         value
     }
@@ -316,54 +316,68 @@ impl AccountStore {
     ///
     /// 自定义提供商独立直连；本体订阅与真实插件按 `account_visible` 的执行体
     /// 并集判定。旧身份缺插件仍隐藏，记录与导出内容不受展示过滤影响。
-    pub(crate) fn snapshot(&self, state: &AccountState, visibility: Visibility) -> Value {
-        // 过滤一次、克隆一次（两个队首派生函数都要 `&[StoredAccount]`）
-        let mut visible: Vec<StoredAccount> = Vec::with_capacity(state.accounts.len());
+    /// 基于选路快照的列表快照：复用 `/api/session` 已在缓存的**全量公开账号**
+    /// 与增量更新，不再在这里读库、解密、重做 `public_account`。
+    pub(crate) fn snapshot(
+        &self,
+        rs: &super::snapshot::RoutingSnapshot,
+        visibility: Visibility,
+    ) -> Value {
+        let booting = crate::server::core::plugin_host::startup::booting();
+        let mut visible: Vec<&Arc<Value>> = Vec::with_capacity(rs.public_accounts.len());
         // 被隐藏的账号按 provider 聚合（界面用它说「哪几家等插件」）。
         // 只在 `UserFacing` 时收集 —— `All` 的语义是「全都要」，那儿的
         // 「隐藏」恒为空，算它只是白跑一遍。
-        let mut hidden: std::collections::BTreeMap<String, usize> =
-            std::collections::BTreeMap::new();
-        let booting = crate::server::core::plugin_host::startup::booting();
-        for record in &state.accounts {
-            if visibility == Visibility::All
-                || account_list_visible(record.provider().as_str(), booting)
-            {
-                visible.push(record.clone());
+        let mut hidden: BTreeMap<String, usize> = BTreeMap::new();
+        for account in &rs.public_accounts {
+            let provider = crate::server::core::routing::provider_of(account);
+            if visibility == Visibility::All || account_list_visible(provider, booting) {
+                visible.push(account);
             } else {
-                *hidden.entry(record.provider()).or_insert(0) += 1;
+                *hidden.entry(provider.to_string()).or_insert(0) += 1;
             }
         }
         // 逐家派生队首：provider 取值的来源就是账号数据里出现过的家
         // （含手工塞进来的未知 id —— 它们也有自己的队首，不该被静默忽略）
-        // 一次分组求队首：逐家调用 `pick_current_for_provider` 会把全部账号 clone+排序一遍
-        // （23 家 × 330 账号的深拷贝，实测能吃掉数秒 CPU），这里只在遍历中记录每家的最优项。
         let mut current_ids = Map::new();
-        let mut heads: std::collections::HashMap<String, &StoredAccount> =
-            std::collections::HashMap::new();
-        for record in &visible {
-            let provider = record.provider();
-            if !record.enabled() || !record.has_credentials() {
+        let mut heads: HashMap<&str, &Arc<Value>> = HashMap::new();
+        for account in &visible {
+            let provider = crate::server::core::routing::provider_of(account);
+            if account.get("enabled").and_then(Value::as_bool) == Some(false)
+                || account.get("hasCredentials").and_then(Value::as_bool) != Some(true)
+            {
                 continue;
             }
-            match heads.get(provider.as_str()) {
-                Some(previous) if previous.order_key() <= record.order_key() => {}
+            match heads.get(provider) {
+                Some(previous) if route_order_key(previous) <= route_order_key(account) => {}
                 _ => {
-                    heads.insert(provider, record);
+                    heads.insert(provider, account);
                 }
             }
         }
         for (provider, head) in heads {
-            current_ids.insert(provider, Value::String(head.id().to_string()));
+            if let Some(id) = head.get("id").and_then(Value::as_str) {
+                current_ids.insert(provider.to_string(), Value::String(id.to_string()));
+            }
         }
-        for record in &visible {
-            let provider = record.provider();
+        for account in &visible {
+            let provider = crate::server::core::routing::provider_of(account).to_string();
             if !current_ids.contains_key(&provider) {
                 current_ids.insert(provider, Value::Null);
             }
         }
-        let global_current = Self::pick_current(&visible)
-            .map(|record| Value::String(record.id().to_string()))
+        let global_current = visible
+            .iter()
+            .filter(|account| {
+                account.get("enabled").and_then(Value::as_bool) != Some(false)
+                    && account.get("hasCredentials").and_then(Value::as_bool) == Some(true)
+                    && rs
+                        .forwarding_providers
+                        .contains(crate::server::core::routing::provider_of(account))
+            })
+            .min_by_key(|account| route_order_key(account))
+            .and_then(|account| account.get("id"))
+            .cloned()
             .unwrap_or(Value::Null);
         // 隐藏摘要独立于可见账号数量，混有自定义账号时也必须能解释缺失的部分。
         let hidden = super::hidden_accounts::summary(hidden);
@@ -372,9 +386,9 @@ impl AccountStore {
             "currentAccountIds": Value::Object(current_ids),
             "accounts": visible
                 .iter()
-                .map(|record| self.public_account(record))
+                .map(|account| account.as_ref().clone())
                 .collect::<Vec<_>>(),
-            "providers": self.provider_summary(&visible),
+            "providers": Self::provider_summary(&visible),
             "hiddenAccounts": hidden,
         });
         crate::server::core::account_order::enrich_snapshot(&mut snapshot);
@@ -701,7 +715,10 @@ impl AccountStore {
                     .and_then(Value::as_str)
                     .filter(|value| !value.trim().is_empty())
                 {
-                    fields.insert("codexServiceTier".to_string(), Value::String(tier.to_string()));
+                    fields.insert(
+                        "codexServiceTier".to_string(),
+                        Value::String(tier.to_string()),
+                    );
                 }
                 fields.insert(
                     "allowRouteSkip".to_string(),
@@ -817,12 +834,12 @@ impl AccountStore {
     /// `records` 传**已经按用途过滤过**的那份（`snapshot` 里就是 `visible`）：
     /// 界面视图与内部视图的口径因此天然一致 —— 不会出现「分组标题写 3 个
     /// 账号、列表里一个都没有」。
-    fn provider_summary(&self, records: &[StoredAccount]) -> Value {
-        let counts: Vec<(String, usize)> = records.iter().fold(Vec::new(), |mut acc, record| {
-            let provider = record.provider();
-            match acc.iter_mut().find(|(id, _)| *id == provider) {
+    fn provider_summary(records: &[&Arc<Value>]) -> Value {
+        let counts: Vec<(String, usize)> = records.iter().fold(Vec::new(), |mut acc, account| {
+            let provider = crate::server::core::routing::provider_of(account);
+            match acc.iter_mut().find(|(id, _)| id == provider) {
                 Some((_, count)) => *count += 1,
-                None => acc.push((provider, 1)),
+                None => acc.push((provider.to_string(), 1)),
             }
             acc
         });
