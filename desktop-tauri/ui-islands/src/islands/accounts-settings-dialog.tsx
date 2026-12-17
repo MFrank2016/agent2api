@@ -107,10 +107,12 @@ import {
   headersEqual,
   headersRecordToRows,
   normalizeExtraBodyMode,
+  normalizeImagesEditStyle,
   parseExtraBodyDraft,
   parseHeaderRows,
   type CustomHeaderRow,
   type ExtraBodyMode,
+  type ImagesEditStyle,
 } from "../../../ui-shared/custom-provider-payload";
 
 function readLimitDraft(
@@ -189,6 +191,8 @@ export function AccountSettingsDialog({
   const [providerExtraBodyText, setProviderExtraBodyText] = React.useState("");
   const [providerExtraBodyMode, setProviderExtraBodyMode] =
     React.useState<ExtraBodyMode>("default");
+  const [providerImagesEditStyle, setProviderImagesEditStyle] =
+    React.useState<ImagesEditStyle>("multipart");
   /** 自定义账号的凭证草稿：新 Key（留空 = 不改，走「清除」按钮）与「无需鉴权」勾选 */
   const [apiKeyDraft, setApiKeyDraft] = React.useState("");
   const [noAuthDraft, setNoAuthDraft] = React.useState(
@@ -336,6 +340,9 @@ export function AccountSettingsDialog({
         setProviderHeaders(headersRecordToRows(found.headers));
         setProviderExtraBodyText(formatExtraBodyDraft(found.extraBody));
         setProviderExtraBodyMode(normalizeExtraBodyMode(found.extraBodyMode));
+        setProviderImagesEditStyle(
+          normalizeImagesEditStyle(found.imagesEditStyle),
+        );
       })
       .catch(() => {
         /* 目录不可用：退化成「不是自定义家」，不注入那一段 */
@@ -431,6 +438,11 @@ export function AccountSettingsDialog({
     provider &&
     providerExtraBodyMode !== normalizeExtraBodyMode(provider.extraBodyMode),
   );
+  const providerImagesEditStyleDirty = Boolean(
+    provider &&
+    providerImagesEditStyle !==
+      normalizeImagesEditStyle(provider.imagesEditStyle),
+  );
   const dirtyPanes: Record<PaneId, boolean> = {
     basic:
       enabled !== before.enabled ||
@@ -460,7 +472,8 @@ export function AccountSettingsDialog({
         providerEmulation !== (provider.clientEmulation || "") ||
         providerHeadersDirty ||
         providerExtraBodyDirty ||
-        providerExtraBodyModeDirty),
+        providerExtraBodyModeDirty ||
+        providerImagesEditStyleDirty),
     ),
   };
   const dirtyCount = Object.values(dirtyPanes).filter(Boolean).length;
@@ -717,6 +730,7 @@ export function AccountSettingsDialog({
         headers: Record<string, string>;
         extraBody: Record<string, unknown>;
         extraBodyMode: ExtraBodyMode;
+        imagesEditStyle: ImagesEditStyle;
       }
     | null {
     if (!provider) return null;
@@ -739,6 +753,7 @@ export function AccountSettingsDialog({
         ? provider.clientEmulation
         : "";
     const beforeMode = normalizeExtraBodyMode(provider.extraBodyMode);
+    const beforeEditStyle = normalizeImagesEditStyle(provider.imagesEditStyle);
     if (
       provider.name === nextName &&
       provider.protocol === providerProtocol &&
@@ -746,7 +761,8 @@ export function AccountSettingsDialog({
       beforeEmulation === providerEmulation &&
       headersEqual(provider.headers, parsedHeaders.headers) &&
       extraBodyEqual(provider.extraBody, parsedExtraBody.extraBody) &&
-      beforeMode === providerExtraBodyMode
+      beforeMode === providerExtraBodyMode &&
+      beforeEditStyle === providerImagesEditStyle
     )
       return null;
     return {
@@ -758,6 +774,7 @@ export function AccountSettingsDialog({
       headers: parsedHeaders.headers,
       extraBody: parsedExtraBody.extraBody,
       extraBodyMode: providerExtraBodyMode,
+      imagesEditStyle: providerImagesEditStyle,
     };
   }
 
@@ -1658,6 +1675,7 @@ export function AccountSettingsDialog({
                       headers={providerHeaders}
                       extraBodyText={providerExtraBodyText}
                       extraBodyMode={providerExtraBodyMode}
+                      imagesEditStyle={providerImagesEditStyle}
                       onName={setProviderName}
                       onProtocol={setProviderProtocol}
                       onBaseUrl={setProviderBaseUrl}
@@ -1665,6 +1683,7 @@ export function AccountSettingsDialog({
                       onHeaders={setProviderHeaders}
                       onExtraBodyText={setProviderExtraBodyText}
                       onExtraBodyMode={setProviderExtraBodyMode}
+                      onImagesEditStyle={setProviderImagesEditStyle}
                       onClearAccountBaseUrl={() => void clearAccountBaseUrl()}
                       disabled={interactionBusy}
                       onRemove={() => void removeProvider()}

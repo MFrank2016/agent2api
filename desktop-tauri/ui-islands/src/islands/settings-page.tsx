@@ -2,6 +2,7 @@ import { hasServerSettings, target } from "./desktop-connection";
 import { DesktopServers } from "./desktop-servers";
 import * as React from "react";
 import { mountOnPage } from "../island-lazy";
+import { IslandErrorBoundary } from "../island-error-boundary";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import {
@@ -2968,7 +2969,11 @@ function mount(): void {
   section.replaceChildren();
   pageRoot = createRoot(section);
   flushSync(() => {
-    pageRoot?.render(<SettingsPage />);
+    pageRoot?.render(
+      <IslandErrorBoundary mode='page' scope='SettingsPage'>
+        <SettingsPage />
+      </IslandErrorBoundary>,
+    );
   });
 }
 

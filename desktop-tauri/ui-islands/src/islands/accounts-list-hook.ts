@@ -10,7 +10,7 @@ import {
 } from "./accounts-list-api";
 import { adoptAccountSorting } from "./accounts-sort";
 import { shared, type AccountRecord } from "./accounts-shared";
-import { patch } from "./accounts-store";
+import { getStore, patch } from "./accounts-store";
 import { rememberPageAccounts } from "./accounts-store";
 import {
   mergeAccountPages,
@@ -193,6 +193,7 @@ export function useAccountsList(
               counts: first.counts as Record<string, number>,
               sorting: first.sorting || snapshot.sorting,
             });
+          if (getStore().listError) patch({ listError: "" });
           if (first.accounts.length)
             clearDetailErrors(first.accounts.map((account) => account.id));
           setState((previous) => {
@@ -426,6 +427,7 @@ export function useAccountsList(
     try {
       const next = await queryAccountPage({ ...query, offset: page.offset });
       if (run !== generation.current || current.current.key !== key) return;
+      if (getStore().listError) patch({ listError: "" });
       if (next.accounts.length)
         clearDetailErrors(next.accounts.map((account) => account.id));
       setState((previous) => {

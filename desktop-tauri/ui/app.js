@@ -1557,12 +1557,17 @@ function applyAccounts(next, redraw = true) {
     return JSON.stringify({ ...fields, sorting: order });
   };
   const accountsUnchanged = compare(previous) === compare(cleanNext);
-  if (accountsUnchanged && !sidecarChanged) return false;
+  if (accountsUnchanged && !sidecarChanged) {
+    if (redraw && refreshStatus.error) publishRefreshStatus({ error: "" });
+    return false;
+  }
   if (accountsUnchanged) {
     state = { ...state, ...nextSidecars };
     if (iconsChanged) {
       window.wbCheckin?.invalidate?.();
-      publishRefreshStatus({});
+      publishRefreshStatus({ error: "" });
+    } else if (redraw && refreshStatus.error) {
+      publishRefreshStatus({ error: "" });
     }
     return true;
   }
@@ -1934,7 +1939,8 @@ async function restoreInitialPage() {
   window.dispatchEvent(new Event("wb:app-ready"));
   notifyWindowReady();
 }
-if (document.readyState === "loading") {
+// defer 脚本执行时 readyState 已进入 interactive，但 DOMContentLoaded 仍在所有 defer 脚本执行完毕后触发。
+if (document.readyState !== "complete") {
   document.addEventListener(
     "DOMContentLoaded",
     () => {

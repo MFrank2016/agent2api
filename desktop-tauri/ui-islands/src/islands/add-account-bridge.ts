@@ -123,6 +123,7 @@ export type CustomProviderRecord = {
   headers?: Record<string, string>;
   extraBody?: Record<string, unknown>;
   extraBodyMode?: "default" | "override" | string;
+  imagesEditStyle?: "multipart" | "json" | string;
   models?: Array<{ id?: unknown }>;
   /**
    * 余额查询方案（预置卡写入的记录字段，见 `custom_providers::BALANCE_SCHEMES`）：
@@ -134,6 +135,7 @@ export type CustomProviderRecord = {
     urlSuffix?: string;
     headers?: Record<string, string>;
     anthropicToolType?: string;
+    imagesEditStyle?: "multipart" | "json" | string;
   };
 };
 

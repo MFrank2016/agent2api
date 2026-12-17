@@ -188,6 +188,8 @@ const DOMAIN_RULES = [
       "accounts-settings-fields.tsx",
       "account-server-permissions.tsx",
       "plugin-account-origin-permissions.tsx",
+      "custom-provider-payload.ts",
+      "custom-provider-advanced-fields.tsx",
     ],
   },
   {
@@ -303,6 +305,7 @@ const DOMAIN_RULES = [
       "add-provider-",
       "add-workbuddy-",
       "add-doubaowork-",
+      "deep-link-import-",
     ],
   },
   {

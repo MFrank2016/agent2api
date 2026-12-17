@@ -95,6 +95,7 @@
     headers,
     extraBody,
     extraBodyMode,
+    imagesEditStyle,
   }) {
     if (!isCustomProviderId(id)) throw new Error(wbI18n.t("不是自定义提供商"));
     const body = { id, name, protocol, baseUrl };
@@ -105,6 +106,8 @@
     if (extraBody && typeof extraBody === "object" && !Array.isArray(extraBody))
       body.extraBody = extraBody;
     if (typeof extraBodyMode === "string") body.extraBodyMode = extraBodyMode;
+    if (typeof imagesEditStyle === "string")
+      body.imagesEditStyle = imagesEditStyle;
     const before = await findProvider(id);
     await providers.customRequest("POST", "/api/custom-providers/update", body);
     if (

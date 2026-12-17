@@ -53,10 +53,12 @@ import { AccountSettingsIcon, SettingGroup } from "./accounts-settings-fields";
 import { CustomProviderPayloadFields } from "./custom-provider-advanced-fields";
 import {
   headersRecordToRows,
+  normalizeImagesEditStyle,
   parseExtraBodyDraft,
   parseHeaderRows,
   type CustomHeaderRow,
   type ExtraBodyMode,
+  type ImagesEditStyle,
 } from "../../../ui-shared/custom-provider-payload";
 import {
   customProtocolLabel,
@@ -125,17 +127,23 @@ let createPayloadDraft: {
   headers: CustomHeaderRow[];
   extraBodyText: string;
   extraBodyMode: ExtraBodyMode;
+  imagesEditStyle: ImagesEditStyle;
 } = {
   headers: [],
   extraBodyText: "",
   extraBodyMode: "default",
+  imagesEditStyle: "multipart",
 };
 
-function resetCreatePayloadDraft(headers: CustomHeaderRow[] = []): void {
+function resetCreatePayloadDraft(
+  headers: CustomHeaderRow[] = [],
+  imagesEditStyle: ImagesEditStyle = "multipart",
+): void {
   createPayloadDraft = {
     headers,
     extraBodyText: "",
     extraBodyMode: "default",
+    imagesEditStyle,
   };
 }
 
@@ -384,6 +392,8 @@ export function CustomProviderBlock({
   );
   const [createExtraBodyMode, setCreateExtraBodyMode] =
     React.useState<ExtraBodyMode>(() => createPayloadDraft.extraBodyMode);
+  const [createImagesEditStyle, setCreateImagesEditStyle] =
+    React.useState<ImagesEditStyle>(() => createPayloadDraft.imagesEditStyle);
   const [advancedOpen, setAdvancedOpen] = React.useState(false);
 
   const list = React.useMemo(() => customList(), [version]);
@@ -406,6 +416,7 @@ export function CustomProviderBlock({
       setCreateHeaders([]);
       setCreateExtraBodyText("");
       setCreateExtraBodyMode("default");
+      setCreateImagesEditStyle("multipart");
       setAdvancedOpen(false);
     }
   }, [mode, presetKey, showToken]);
@@ -416,6 +427,9 @@ export function CustomProviderBlock({
     if (!preset) return;
     const presetNoAuth = preset.account?.noAuth === true;
     const presetHeaders = headersRecordToRows(preset.quirks?.headers);
+    const presetEditStyle = normalizeImagesEditStyle(
+      preset.quirks?.imagesEditStyle,
+    );
     setDraftValue(NAME_ID, preset.baseUrl ? preset.name : "");
     setDraftValue(BASEURL_ID, preset.baseUrl || "");
     setBaseUrlDraft(preset.baseUrl || "");
@@ -427,10 +441,11 @@ export function CustomProviderBlock({
     writeNoAuthDraft(NOAUTH_ID, presetNoAuth);
     setBaseHintOverride(preset.hint || "");
     setBasePlaceholderOverride(preset.placeholder || "");
-    resetCreatePayloadDraft(presetHeaders);
+    resetCreatePayloadDraft(presetHeaders, presetEditStyle);
     setCreateHeaders(presetHeaders);
     setCreateExtraBodyText("");
     setCreateExtraBodyMode("default");
+    setCreateImagesEditStyle(presetEditStyle);
     setAdvancedOpen(false);
   }, [mode, presetKey, providerHint, showToken]);
 
@@ -629,7 +644,9 @@ export function CustomProviderBlock({
             <small>
               {createHeaders.some(
                 (row) => row.key.trim() || row.value.trim(),
-              ) || createExtraBodyText.trim()
+              ) ||
+              createExtraBodyText.trim() ||
+              createImagesEditStyle === "json"
                 ? t("已配置")
                 : t("可选")}
             </small>
@@ -657,6 +674,14 @@ export function CustomProviderBlock({
                 createPayloadDraft = {
                   ...createPayloadDraft,
                   extraBodyMode: next,
+                };
+              }}
+              imagesEditStyle={createImagesEditStyle}
+              onImagesEditStyleChange={(next) => {
+                setCreateImagesEditStyle(next);
+                createPayloadDraft = {
+                  ...createPayloadDraft,
+                  imagesEditStyle: next,
                 };
               }}
             />
@@ -877,6 +902,7 @@ async function submitCreate(
         payload.extraBody = validatedExtraBody;
         payload.extraBodyMode = createPayloadDraft.extraBodyMode;
       }
+      payload.imagesEditStyle = createPayloadDraft.imagesEditStyle;
       if (quirks.anthropicToolType)
         payload.anthropicToolType = quirks.anthropicToolType;
       if (preset?.clientEmulation)

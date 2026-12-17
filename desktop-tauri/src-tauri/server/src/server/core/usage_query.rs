@@ -660,6 +660,10 @@ fn sweep_due_blocking(store: &AccountStore) {
         limiter::refresh_token_facts(&kinds);
         enforce_token_disable(store, &all_accounts, now);
     }
+    // 系统高负载或虚拟内存紧张时暂停自动用量轮询，防止继续触发脚本插件或网络请求。
+    if crate::server::core::runtime_capacity::limits().background == 0 {
+        return;
+    }
     let records = usage_records::cached_snapshot();
     let candidates: Vec<(Value, i64, i64)> = all_accounts
     .into_iter()

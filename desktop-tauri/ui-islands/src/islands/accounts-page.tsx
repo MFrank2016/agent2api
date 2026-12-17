@@ -1,5 +1,6 @@
 import * as React from "react";
 import { mountOnPage } from "../island-lazy";
+import { IslandErrorBoundary } from "../island-error-boundary";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { t } from "../i18n";
@@ -116,7 +117,11 @@ import {
   manualOrderBlockedMessage,
 } from "./accounts-group-settings";
 import { Badge } from "@ui";
-import { Alert } from "@ui";
+import { useConnectionBannerState } from "../connection-status";
+import {
+  AccountsColdErrorState,
+  AccountsErrorFloatingBanner,
+} from "./accounts-error-banner";
 
 /** 列设置的句柄（注册在挂载后的布局 effect 里，见下方说明） */
 let colHandle: ColSettingsHandle | null = null;
@@ -815,14 +820,40 @@ function AccountsPage() {
     0,
     pageRows.length - pendingDetailCount - failedDetailIds.length,
   );
+  const connectionBanner = useConnectionBannerState();
+  const listErrorMessage = accountList.error || store.listError;
+  const globalOfflineActive =
+    connectionBanner.waiting && connectionBanner.kind !== "starting";
+  const [errorDismissed, setErrorDismissed] = React.useState(false);
+  React.useEffect(() => {
+    setErrorDismissed(false);
+  }, [listErrorMessage]);
   const loadingSignals = useAccountLoadingSignals({
     loaded,
-    hasError: Boolean(store.listError),
+    hasError: Boolean(listErrorMessage),
     busy: accountList.loading || store.listBusy,
     pendingRows: pendingDetailCount,
   });
+  const listSyncing =
+    loadingSignals.visible || store.listBusy || accountList.loading;
+  const showFloatingListError =
+    loaded &&
+    Boolean(listErrorMessage) &&
+    !globalOfflineActive &&
+    !listSyncing &&
+    !errorDismissed;
+  const showDismissedRetryLink =
+    loaded &&
+    Boolean(listErrorMessage) &&
+    !globalOfflineActive &&
+    !listSyncing &&
+    errorDismissed;
+  const retryListLoad = React.useCallback(() => {
+    setErrorDismissed(false);
+    void refreshList({ feedback: true });
+  }, []);
   const showColdSkeleton =
-    (!loaded && !store.listError) ||
+    (!loaded && !listErrorMessage) ||
     (loaded &&
       accountList.loading &&
       !pageRows.length &&
@@ -860,6 +891,14 @@ function AccountsPage() {
 
   return (
     <>
+      {showFloatingListError ? (
+        <AccountsErrorFloatingBanner
+          message={listErrorMessage}
+          busy={store.listBusy}
+          onRetry={retryListLoad}
+          onDismiss={() => setErrorDismissed(true)}
+        />
+      ) : null}
       <Card render={<section />} className="panel account-table">
         <DesktopLaunchRecovery />
         <div className="toolbar">
@@ -1068,19 +1107,6 @@ function AccountsPage() {
 
         <AccountWarmupBanner />
 
-        {store.listError || accountList.error ? (
-          <Alert variant="destructive" className="acct-load-error" role="alert">
-            {loaded
-              ? t(
-                  "刷新账号列表失败，当前仍显示上一次成功读取的数据：{message}",
-                  { message: accountList.error || store.listError },
-                )
-              : t("账号列表加载失败，请点击「刷新」重试：{message}", {
-                  message: accountList.error || store.listError,
-                })}
-          </Alert>
-        ) : null}
-
         <div className={cn("batch-bar", active && "active")} id="batch-bar">
           <Label className="batch-select-all">
             <Checkbox
@@ -1146,6 +1172,16 @@ function AccountsPage() {
             loadedCount={loadedDetailCount}
             totalCount={pageRows.length}
           />
+          {showDismissedRetryLink ? (
+            <Button
+              variant="ghost"
+              size="xs"
+              className="link-btn text-destructive"
+              onClick={retryListLoad}
+            >
+              {t("上次刷新失败 · 重试")}
+            </Button>
+          ) : null}
           {!loadingSignals.visible && failedDetailIds.length > 0 ? (
             <Button
               variant="ghost"
@@ -1275,10 +1311,12 @@ function AccountsPage() {
                     count: pageRows.length,
                   })}
             </div>
-            {!loaded && store.listError ? (
-              <Empty className="empty">
-                {t("账号列表加载失败，请点击「刷新」重试")}
-              </Empty>
+            {!loaded && listErrorMessage && !listSyncing ? (
+              <AccountsColdErrorState
+                message={listErrorMessage}
+                busy={store.listBusy}
+                onRetry={retryListLoad}
+              />
             ) : loaded && !hasAccounts ? (
               hidden.total > 0 ? (
                 <HiddenAccountsEmptyNote
@@ -1469,7 +1507,11 @@ function mount(): void {
   section.replaceChildren();
   root = createRoot(section);
   flushSync(() => {
-    root!.render(<AccountsPage />);
+    root!.render(
+      <IslandErrorBoundary mode="page" scope="AccountsPage">
+        <AccountsPage />
+      </IslandErrorBoundary>,
+    );
   });
 }
 

@@ -761,6 +761,7 @@ export type SharedWindow = {
           headers?: Record<string, string>;
           extraBody?: Record<string, unknown>;
           extraBodyMode?: "default" | "override" | string;
+          imagesEditStyle?: "multipart" | "json" | string;
         }
       | null
       | undefined
@@ -774,6 +775,7 @@ export type SharedWindow = {
       headers?: Record<string, string>;
       extraBody?: Record<string, unknown>;
       extraBodyMode?: "default" | "override";
+      imagesEditStyle?: "multipart" | "json";
     }) => Promise<unknown>;
     remove?: (id: string) => Promise<boolean>;
   };
