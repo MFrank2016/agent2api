@@ -10,6 +10,10 @@ mod view;
 
 pub(crate) use snapshot::{config_changed, generation, invalidate, validation_snapshot, ValidationCache};
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
 use serde_json::Value;
 
 use crate::server::core::account_store::AccountStore;
@@ -41,9 +45,53 @@ pub(crate) fn upstream_manifests() -> Vec<(String, Vec<Value>)> {
     }).collect()
 }
 
+const CATALOG_CACHE_TTL: Duration = Duration::from_secs(30);
+
+/// 两份公开目录缓存共用的新鲜度判据（generation 未变且未过 TTL 才算命中）。
+pub(crate) fn catalog_fresh(cached_generation: u64, generation: u64, elapsed: Duration) -> bool {
+    cached_generation == generation && elapsed < CATALOG_CACHE_TTL
+}
+
+struct ManifestCacheEntry {
+    generation: u64,
+    built_at: Instant,
+    manifest: Arc<Vec<Value>>,
+}
+
+static MANIFEST_CACHE: OnceLock<Mutex<HashMap<String, ManifestCacheEntry>>> = OnceLock::new();
+
 /// 原始能力清单不应用绑定开关；关闭原始 ID 后，别名仍需解析到这条上游记录。
 /// 用户自建模型、models.dev 补齐与能力覆盖都在这一处应用，插件与内置身份共用。
+/// 进程级缓存按 generation 失效，避免每次解析都重建全量清单；返回独立 Vec，签名不变。
 pub(crate) fn manifest_for_provider(provider: &str) -> Vec<Value> {
+    manifest_for_provider_shared(provider).as_ref().clone()
+}
+
+pub(crate) fn manifest_for_provider_shared(provider: &str) -> Arc<Vec<Value>> {
+    let cache = MANIFEST_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let current = generation();
+    if let Ok(guard) = cache.lock() {
+        if let Some(entry) = guard.get(provider) {
+            if catalog_fresh(entry.generation, current, entry.built_at.elapsed()) {
+                return entry.manifest.clone();
+            }
+        }
+    }
+    // 构建逻辑（含插件与 meta 的访问）必须在锁外执行。
+    let manifest = Arc::new(build_manifest_for_provider(provider));
+    if generation() == current {
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(provider.to_string(), ManifestCacheEntry {
+                generation: current,
+                built_at: Instant::now(),
+                manifest: manifest.clone(),
+            });
+        }
+    }
+    manifest
+}
+
+fn build_manifest_for_provider(provider: &str) -> Vec<Value> {
     let Some(adapter) = adapter_by_id(provider) else {
         return Vec::new();
     };
@@ -129,5 +177,18 @@ fn aggregate_source(active: &[(String, Vec<Value>)]) -> (&'static str, i64) {
         }
         [] => ("none", 0),
         _ => ("aggregate", active.first().map(|(provider, _)| refresh_meta_for_provider(provider).1).unwrap_or(0)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 目录缓存的新鲜度判据：generation 相同且未过 TTL 才算命中。
+    #[test]
+    fn catalog_freshness_tracks_generation_and_ttl() {
+        assert!(catalog_fresh(7, 7, Duration::from_secs(29)));
+        assert!(!catalog_fresh(7, 8, Duration::from_secs(1)));
+        assert!(!catalog_fresh(7, 7, CATALOG_CACHE_TTL));
     }
 }

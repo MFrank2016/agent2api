@@ -8,7 +8,7 @@ use crate::server::core::{custom_providers, model_rules};
 use crate::server::core::models::model_id;
 use crate::server::core::providers::adapter::adapter_by_id;
 
-use super::{all_provider_ids, manifest_for_provider};
+use super::{all_provider_ids, manifest_for_provider, manifest_for_provider_shared};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WireTarget {
@@ -230,7 +230,7 @@ pub fn forwarding_providers(model: &str) -> Vec<String> {
         return if builtin_target(
             &rules,
             &target_provider,
-            &manifest_for_provider(&target_provider),
+            &manifest_for_provider_shared(&target_provider),
             &inner_model,
         )
         .is_some()
@@ -242,7 +242,7 @@ pub fn forwarding_providers(model: &str) -> Vec<String> {
     }
     let rules = model_rules::shared();
     let mut result: Vec<_> = all_provider_ids().into_iter().filter(|provider| {
-        builtin_target(&rules, provider, &manifest_for_provider(provider), model).is_some()
+        builtin_target(&rules, provider, &manifest_for_provider_shared(provider), model).is_some()
     }).collect();
     result.extend(custom_providers::carriers_of_model(model));
     result
@@ -278,7 +278,7 @@ pub fn wire_target_for_provider(model: &str, provider_id: &str, _account: Option
     let resolved = if custom_providers::is_custom_provider_id(provider_id) {
         None
     } else {
-        builtin_target(&model_rules::shared(), provider_id, &manifest_for_provider(provider_id), requested)
+        builtin_target(&model_rules::shared(), provider_id, &manifest_for_provider_shared(provider_id), requested)
     };
     resolved.unwrap_or_else(|| WireTarget { model: requested.to_string(), reasoning: None })
 }
@@ -291,7 +291,7 @@ pub fn direct_wire_target_for_provider(model: &str, provider_id: &str) -> WireTa
         return WireTarget { model: requested.to_string(), reasoning: None };
     }
     let rules = model_rules::shared();
-    let manifest = manifest_for_provider(provider_id);
+    let manifest = manifest_for_provider_shared(provider_id);
     let id = manifest
         .iter()
         .find(|entry| model_id(entry).eq_ignore_ascii_case(requested))

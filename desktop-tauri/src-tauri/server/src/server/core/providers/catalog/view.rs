@@ -1,12 +1,12 @@
 //! 模型的管理视图和对外视图。所有对外出口使用相同的开启绑定集合。
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
-use crate::server::core::account_store::AccountStore;
+use crate::server::core::account_store::{AccountStore, RoutingSnapshot};
 use crate::server::core::capability;
 use crate::server::core::key_scope::{self, KeyScope};
 use crate::server::core::model_meta;
@@ -186,8 +186,57 @@ fn provider_prefixed_items(
     out
 }
 
+struct PublicCatalogCache {
+    generation: u64,
+    accounts: Arc<RoutingSnapshot>,
+    built_at: Instant,
+    body: Value,
+}
+
+static PUBLIC_CATALOG_CACHE: OnceLock<Mutex<Option<PublicCatalogCache>>> = OnceLock::new();
+static PUBLIC_CATALOG_BUILD: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn cached_public_body(
+    cache: &Mutex<Option<PublicCatalogCache>>,
+    generation: u64,
+    accounts: &Arc<RoutingSnapshot>,
+) -> Option<Value> {
+    let guard = cache.lock().ok()?;
+    let entry = guard.as_ref()?;
+    (super::catalog_fresh(entry.generation, generation, entry.built_at.elapsed())
+        && Arc::ptr_eq(&entry.accounts, accounts))
+    .then(|| entry.body.clone())
+}
+
 pub fn models_response(store: &AccountStore, scope: Option<&KeyScope>) -> Value {
-    models_response_with_active(store, scope, active_manifests(store))
+    // 带 Key 的请求按 KeyScope 实时过滤，绝不读写公开目录缓存。
+    if scope.is_some() {
+        return models_response_with_active(store, scope, active_manifests(store));
+    }
+    let cache = PUBLIC_CATALOG_CACHE.get_or_init(|| Mutex::new(None));
+    let accounts = store.routing_snapshot();
+    let generation = super::generation();
+    if let Some(body) = cached_public_body(cache, generation, &accounts) {
+        return body;
+    }
+    // 单飞：拿 gate 后再查一次，避免并发请求重复构建全量目录。
+    let build = PUBLIC_CATALOG_BUILD.get_or_init(|| Mutex::new(()));
+    let _gate = build.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(body) = cached_public_body(cache, generation, &accounts) {
+        return body;
+    }
+    let body = models_response_with_active(store, None, active_manifests(store));
+    if super::generation() == generation && Arc::ptr_eq(&accounts, &store.routing_snapshot()) {
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some(PublicCatalogCache {
+                generation,
+                accounts,
+                built_at: Instant::now(),
+                body: body.clone(),
+            });
+        }
+    }
+    body
 }
 
 fn allowed_account_providers_for(store: &AccountStore, scope: Option<&KeyScope>) -> Option<HashSet<String>> {
