@@ -8,16 +8,18 @@ import type { ManageModel } from './models-custom-source'
 import { bindingReasoningLevel, modelReasoning } from './models-reasoning'
 import { testBlockReason, type ModelTestTarget } from './model-test-dialog'
 import { fingerprintVerdictMeta, useLastFingerprint } from './model-fingerprint-store'
+import { useLastConnectivityTest } from './model-test-store'
+import { isNonChatModel } from './models-batch-test-dialog'
 import {
   BOOLEAN_KEYS, CAPABILITY_LABELS, capabilitiesOf, capabilityState, capabilityTip, capSourceOf,
   exactTokens, formatTokens, hasReasoningLevelsOverride, normalizeOverrides, reasoningLevelsMetaOf,
   type CapabilityKey,
 } from './model-capability'
 import {
-  formatUnitPrice, isExplicitFreePrice, pricingSourceLabel, usePricingDisplay,
+  formatUnitPrice, isExplicitFreePrice, pricingSourceLabel, type PricingDisplay, usePricingDisplay,
 } from './model-pricing'
 import {
-  bindingKeyOf, bindingsOf, enabledBindingConflicts, esc, formatTime, getSnapshot, levelOf, models,
+  bindingKeyOf, bindingsOf, enabledBindingConflicts, esc, formatTime, getSnapshot, levelOf, modelLookup,
   rowKeyOf, runRowAction, same, shared, subscribe, visibilityOf,
   writeBinding, writeRemoveMapping, type Align, type ColumnView, type Binding,
 } from './models-panel-state'
@@ -76,25 +78,29 @@ function SlidersIcon() {
   )
 }
 
-export function ModelCell({ columns, model, selection, togglePick, setTestTarget, onOpenDrawer }: {
+export const ModelCell = React.memo(function ModelCell({ columns, model, selection, togglePick, setTestTarget, onOpenDrawer, pricingDisplay: pricingProp, pending: pendingProp }: {
   columns: ColumnView[]
   model: ManageModel
   selection: ReadonlySet<string>
   togglePick: (key: string, next: boolean) => void
   setTestTarget: (target: ModelTestTarget) => void
   onOpenDrawer: (model: ManageModel, tab: ModelDrawerTab) => void
+  pricingDisplay?: PricingDisplay
+  pending?: ReadonlySet<string>
 }) {
-  const pricingDisplay = usePricingDisplay()
-  const state = React.useSyncExternalStore(subscribe, getSnapshot)
+  const fallbackPricing = usePricingDisplay()
+  const pricingDisplay = pricingProp ?? fallbackPricing
+  const pending = pendingProp ?? getSnapshot().pending
+  const busyRow = pending.has(rowKeyOf(model))
   const lastFingerprint = useLastFingerprint(model.provider || '', model.id)
-  const busyRow = state.pending.has(rowKeyOf(model))
+  const lastConnectivity = useLastConnectivityTest(model.provider || '', model.id)
   const showRateCol = columns.some(col => col.key === 'rate')
   const showVisibilityCol = columns.some(col => col.key === 'visibility')
   const showSourceCol = columns.some(col => col.key === 'source')
 
   function levelBadge(alias: string, target: string, providerId: string, busy: boolean) {
     const level = levelOf(alias, target, providerId)
-    const targetRow = models().find(item => same(item.provider, providerId) && same(item.id, target))
+    const targetRow = modelLookup(providerId, target)
     const info = modelReasoning(targetRow)
     const effective = info.bindingSupported === true ? bindingReasoningLevel(level, targetRow) : ''
     const title = info.bindingSupported === false
@@ -143,7 +149,7 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
       const alias = binding.alias
       const on = binding.enabled !== false
       const conflicts = on ? [] : enabledBindingConflicts(providerId, alias, row.id, true)
-      const busy = state.pending.has(bindingKeyOf(alias, row.id, providerId))
+      const busy = pending.has(bindingKeyOf(alias, row.id, providerId))
       return (
         <span className={cn('alias', !on && 'map-off')} key={`${alias}\u0001${binding.isDefault ? 'd' : 'm'}`}>
           <Switch size='sm' checked={on} disabled={busy}
@@ -382,6 +388,33 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
                   {t('内置')}
                 </Badge>
               ) : null}
+              {lastConnectivity ? (() => {
+                const isRunning = lastConnectivity.status === 'running' || lastConnectivity.status === 'queued'
+                const isOk = lastConnectivity.status === 'ok'
+                const ms = lastConnectivity.ttftMs ?? lastConnectivity.totalMs
+                const text = isRunning
+                  ? t('测试中')
+                  : isOk
+                    ? (typeof ms === 'number' && ms > 0 ? `✓ ${Math.round(ms)}ms` : `✓ ${t('可用')}`)
+                    : (lastConnectivity.httpStatus ? `${t('失败')} ${lastConnectivity.httpStatus}` : t('失败'))
+                return (
+                  <button
+                    type='button'
+                    className={cn(
+                      'mm-test-pill',
+                      isRunning ? 'is-running' : isOk ? 'is-ok' : 'is-fail',
+                    )}
+                    title={t('上次连通性测试（{at}）：{summary}', { at: lastConnectivity.at, summary: lastConnectivity.summary })}
+                    onClick={e => {
+                      e.stopPropagation()
+                      setTestTarget({ provider: row.provider || '', id: row.id, initialMode: 'connectivity' })
+                    }}
+                  >
+                    <i className='mm-test-dot' aria-hidden='true' />
+                    <span>{text}</span>
+                  </button>
+                )
+              })() : null}
               {lastFingerprint ? (() => {
                 const fpMeta = fingerprintVerdictMeta(lastFingerprint.verdict)
                 const label = lastFingerprint.verdict === 'mismatch' && lastFingerprint.topModel
@@ -496,16 +529,23 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
         return <TableCell className={cellClass('cell-alias', column.align)}>{aliasCell(row)}</TableCell>
       case 'act': {
         const blocked = testBlockReason(row.provider || '', row)
+        const nonChat = isNonChatModel(row)
+        const fpBlocked = blocked || (nonChat ? t('非对话模型暂不支持指纹检测') : '')
         return (
           <TableCell className={cellClass('cell-act r', column.align)} onClick={e => e.stopPropagation()}>
             <div className='row-actions'>
               <Button variant='ghost' size='sm' disabled={Boolean(blocked)}
                 title={blocked || t('以这个上游模型发一次最小请求，走真实转发链路')}
-                onClick={() => setTestTarget({ provider: row.provider || '', id: row.id })}>
+                onClick={() => setTestTarget({ provider: row.provider || '', id: row.id, initialMode: 'connectivity' })}>
                 {t('测试')}
               </Button>
+              <Button variant='ghost' size='sm' disabled={Boolean(fpBlocked)}
+                title={fpBlocked || t('发送跨语言随机整数探针，检测模型指纹一致性')}
+                onClick={() => setTestTarget({ provider: row.provider || '', id: row.id, initialMode: 'fingerprint' })}>
+                {t('指纹')}
+              </Button>
               <Button variant='ghost' size='icon-sm' disabled={busyRow}
-                aria-label={t('打开配置抽屉')}
+                aria-label={t('设置')}
                 title={t('配置映射、能力与计价')}
                 onClick={() => onOpenDrawer(row, 'mapping')}>
                 <SlidersIcon />
@@ -520,4 +560,4 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
   }
 
   return <>{columns.map(column => <React.Fragment key={column.key}>{cellFor(column, model)}</React.Fragment>)}</>
-}
+})

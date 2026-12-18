@@ -176,6 +176,7 @@ pub fn checkin_providers() -> Vec<String> {
         .iter()
         .filter(|id| {
             !crate::server::core::plugin_host::serves_provider(id)
+                || crate::server::core::plugin_host::is_switching(id)
                 || plugin_supports_daily_checkin(id)
         })
         .map(|id| id.to_string())
@@ -206,8 +207,9 @@ pub fn checkin_providers() -> Vec<String> {
             continue;
         }
         // 已运行且明确关闭每日签到的插件不再沿用历史缓存（避免下架后仍留空条目），
-        // 仅在插件未加载/停用时保留范围设置。
+        // 仅在插件未加载/停用或正在热更新切换时保留范围设置。
         if crate::server::core::plugin_host::serves_provider(&id)
+            && !crate::server::core::plugin_host::is_switching(&id)
             && !plugin_supports_daily_checkin(&id)
         {
             continue;
@@ -290,6 +292,7 @@ pub fn known_schedule_targets() -> Vec<String> {
             continue;
         }
         if crate::server::core::plugin_host::serves_provider(provider)
+            && !crate::server::core::plugin_host::is_switching(provider)
             && !crate::server::core::plugin_host::has_campaign_rewards(provider)
         {
             continue;
@@ -308,15 +311,18 @@ pub fn known_schedule_targets() -> Vec<String> {
 /// 会让这一家的勾选框再也取消不掉（读完就补回来，界面上表现为「取消勾选没反应」）。
 /// 所以补齐只做一次，靠配置里的版本号记账；版本一旦写上去，用户之后再取消勾选
 /// 就真的生效了。执行点见 `checkin_schedules::extend_providers_once`。
-pub const PROVIDERS_VERSION: i64 = 6;
+pub const PROVIDERS_VERSION: i64 = 7;
 
 /// 「哪一版加入的家」——条目清单的版本低于它 = 这家还没被提供过 ⇒ 补进去。
 /// 版本 1 = 多条目改造上线时的形态（9 家；`qoder-intl` 由 `normalize_providers`
 /// 的存量兼容规则跟着 `qoder` 带上，不在这里重复登记）。
-/// 版本 3 = 本仓 LobsterAI；版本 4 = 智谱清言（本仓原编号，上游为 3，合并后顺延）；
-/// 版本 5 = ModelScope 两个站点、AtomCode 与 LobsterAI（上游编号，取并集）；
-/// 版本 6 = ZCode 的两个站点（签到 = 领当天赠送套餐）。
-const PROVIDERS_ADDED_IN: [(&str, i64); 9] = [
+/// 版本 3/4/5 = 智谱清言、ModelScope 两个站点、AtomCode、LobsterAI（本仓与上游
+/// 各自编号有出入，合并后取并集并顺延）；
+/// 版本 6 = ZCode 的两个站点（本仓保留的登记，签到 = 领当天赠送套餐；上游因官方
+/// 赠送套餐活动下架从签到清单移除，本仓保留该迁移条目）；
+/// 版本 7 = WorkBuddy 国际版一次性补回（修复历史热更新切换期误洗掉范围后，
+/// 存量计划无法自动恢复导致定时补签缺失的问题，见 issue #964）。
+const PROVIDERS_ADDED_IN: [(&str, i64); 10] = [
     ("officeace", 2),
     ("codearts", 2),
     ("chatglm", 4),
@@ -326,6 +332,7 @@ const PROVIDERS_ADDED_IN: [(&str, i64); 9] = [
     ("atomcode", 5),
     ("zcode", 6),
     ("zcode-intl", 6),
+    ("workbuddy-intl", 7),
 ];
 
 /// 版本 `version` 之后才加入清单的家（按注册顺序）。空数组 = 这一版没有新家，

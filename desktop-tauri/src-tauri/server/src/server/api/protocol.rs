@@ -444,7 +444,10 @@ async fn responses_endpoint_inner(
                     source,
                     context,
                     pipeline::terminal::RESPONSES,
-                    move |chunk| machine.push(chunk),
+                    move |input| match input {
+                        pipeline::TransformInput::Chunk(chunk) => machine.push(chunk),
+                        pipeline::TransformInput::Eof => machine.finish(),
+                    },
                 );
                 // 收尾移交给响应流（守卫不再兜底；令牌保持登记到流结束）
                 guard.handoff();
@@ -785,7 +788,10 @@ async fn messages_endpoint_inner(
                     source,
                     context,
                     pipeline::terminal::ANTHROPIC,
-                    move |chunk| machine.push(chunk),
+                    move |input| match input {
+                        pipeline::TransformInput::Chunk(chunk) => machine.push(chunk),
+                        pipeline::TransformInput::Eof => machine.finish(),
+                    },
                 );
                 // 收尾移交给响应流（守卫不再兜底；令牌保持登记到流结束）
                 guard.handoff();
@@ -923,7 +929,7 @@ fn materialize_responses(
                         Box::new(futures::stream::iter(frames)),
                         context,
                         pipeline::terminal::RESPONSES,
-                        |chunk| vec![Bytes::copy_from_slice(chunk)],
+                        |input| match input { pipeline::TransformInput::Chunk(chunk) => vec![Bytes::copy_from_slice(chunk)], pipeline::TransformInput::Eof => Vec::new() },
                     )
                 }
                 crate::server::core::upstream::native::NativeBody::Stream(source) => {
@@ -931,7 +937,7 @@ fn materialize_responses(
                         source,
                         context,
                         pipeline::terminal::RESPONSES,
-                        |chunk| vec![Bytes::copy_from_slice(chunk)],
+                        |input| match input { pipeline::TransformInput::Chunk(chunk) => vec![Bytes::copy_from_slice(chunk)], pipeline::TransformInput::Eof => Vec::new() },
                     )
                 }
             }
@@ -943,7 +949,7 @@ fn materialize_responses(
                 source,
                 context,
                 pipeline::terminal::RESPONSES,
-                move |chunk| machine.push(chunk),
+                move |input| match input { pipeline::TransformInput::Chunk(chunk) => machine.push(chunk), pipeline::TransformInput::Eof => machine.finish() },
             )
         }
         Ok(ForwardOutcome::Completion { body }) => {
@@ -958,7 +964,7 @@ fn materialize_responses(
                 Box::new(futures::stream::iter(frames)),
                 context,
                 pipeline::terminal::RESPONSES,
-                |chunk| vec![Bytes::copy_from_slice(chunk)],
+                |input| match input { pipeline::TransformInput::Chunk(chunk) => vec![Bytes::copy_from_slice(chunk)], pipeline::TransformInput::Eof => Vec::new() },
             )
         }
         Err(error) => {
@@ -979,7 +985,7 @@ fn materialize_responses(
                 Box::new(futures::stream::iter(frames)),
                 context,
                 pipeline::terminal::RESPONSES,
-                |chunk| vec![Bytes::copy_from_slice(chunk)],
+                |input| match input { pipeline::TransformInput::Chunk(chunk) => vec![Bytes::copy_from_slice(chunk)], pipeline::TransformInput::Eof => Vec::new() },
             )
         }
     }
@@ -1006,7 +1012,7 @@ fn materialize_anthropic(
                         Box::new(futures::stream::iter(frames)),
                         context,
                         pipeline::terminal::ANTHROPIC,
-                        |chunk| vec![Bytes::copy_from_slice(chunk)],
+                        |input| match input { pipeline::TransformInput::Chunk(chunk) => vec![Bytes::copy_from_slice(chunk)], pipeline::TransformInput::Eof => Vec::new() },
                     )
                 }
                 crate::server::core::upstream::native::NativeBody::Stream(source) => {
@@ -1014,7 +1020,7 @@ fn materialize_anthropic(
                         source,
                         context,
                         pipeline::terminal::ANTHROPIC,
-                        |chunk| vec![Bytes::copy_from_slice(chunk)],
+                        |input| match input { pipeline::TransformInput::Chunk(chunk) => vec![Bytes::copy_from_slice(chunk)], pipeline::TransformInput::Eof => Vec::new() },
                     )
                 }
             }
@@ -1026,7 +1032,7 @@ fn materialize_anthropic(
                 source,
                 context,
                 pipeline::terminal::ANTHROPIC,
-                move |chunk| machine.push(chunk),
+                move |input| match input { pipeline::TransformInput::Chunk(chunk) => machine.push(chunk), pipeline::TransformInput::Eof => machine.finish() },
             )
         }
         Ok(ForwardOutcome::Completion { body }) => {
@@ -1042,7 +1048,7 @@ fn materialize_anthropic(
                 Box::new(futures::stream::iter(frames)),
                 context,
                 pipeline::terminal::ANTHROPIC,
-                |chunk| vec![Bytes::copy_from_slice(chunk)],
+                |input| match input { pipeline::TransformInput::Chunk(chunk) => vec![Bytes::copy_from_slice(chunk)], pipeline::TransformInput::Eof => Vec::new() },
             )
         }
         Err(error) => {
@@ -1061,7 +1067,7 @@ fn materialize_anthropic(
                 Box::new(futures::stream::iter(frames)),
                 context,
                 pipeline::terminal::ANTHROPIC,
-                |chunk| vec![Bytes::copy_from_slice(chunk)],
+                |input| match input { pipeline::TransformInput::Chunk(chunk) => vec![Bytes::copy_from_slice(chunk)], pipeline::TransformInput::Eof => Vec::new() },
             )
         }
     }

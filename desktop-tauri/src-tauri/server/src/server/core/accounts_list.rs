@@ -89,6 +89,7 @@ pub fn summary(store: &AccountStore) -> Value {
         }
     }
     snapshot["summary"] = json!(counts);
+    snapshot["providerGroups"] = json!(*crate::server::config::provider_groups_settings());
     snapshot
 }
 
@@ -542,5 +543,22 @@ fn usage_state(account: &Value, record: Option<&usage_records::UsageRecord>) -> 
         }
         Some(record) if record.usage.is_some() => "has",
         _ => "unqueried",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summary_and_visible_accounts_include_provider_groups() {
+        let store = AccountStore::with_db(None);
+        let expected = json!(*crate::server::config::provider_groups_settings());
+
+        let index_snapshot = summary(&store);
+        assert_eq!(index_snapshot.get("providerGroups"), Some(&expected));
+
+        let full_snapshot = store.list_visible_accounts();
+        assert_eq!(full_snapshot.get("providerGroups"), Some(&expected));
     }
 }

@@ -17,9 +17,7 @@
   "plugins": {
     "deep-link": {
       "desktop": {
-        "schemes": [
-          "agent2api"
-        ]
+        "schemes": ["agent2api"]
       }
     }
   },

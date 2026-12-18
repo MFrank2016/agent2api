@@ -86,6 +86,10 @@ import {
   retentionShrinkHead,
   type RetentionField,
 } from "./settings-retention-model";
+import {
+  beginSettingsBootstrap,
+  consumeBootstrapSection,
+} from "./settings-state/settings-bootstrap";
 
 /* ─── 快照类型 ─────────────────────────────── */
 
@@ -2364,20 +2368,32 @@ export function renderDebug(data?: unknown): void {
   });
 }
 
-async function readDebug(): Promise<void> {
+async function readDebug(
+  useBootstrap = false,
+  lightweight = false,
+): Promise<void> {
   const revision = ++debugRevision;
   try {
-    const data = await shared().workbuddyDesktop?.getDebug();
+    const fetchDebug = () =>
+      lightweight
+        ? shared().workbuddyDesktop?.getDebug({ lightweight: true })
+        : shared().workbuddyDesktop?.getDebug();
+    const data = useBootstrap
+      ? await consumeBootstrapSection("debug", fetchDebug)
+      : await fetchDebug();
     if (revision === debugRevision) renderDebug(data ?? null);
   } catch (error) {
     if (revision !== debugRevision) return;
     console.warn("读取调试模式设置失败:", errorMessage(error));
-    renderDebug(null);
+    if (!lightweight || snapshot.debug.status !== "ready") renderDebug(null);
   }
 }
 
-export async function loadDebug(): Promise<void> {
-  if (busyScope !== "debug") await readDebug();
+export async function loadDebug(options?: {
+  lightweight?: boolean;
+}): Promise<void> {
+  if (busyScope !== "debug")
+    await readDebug(true, options?.lightweight === true);
 }
 
 export async function saveDebug(next: boolean): Promise<void> {
@@ -3803,55 +3819,71 @@ export async function panelLogout(): Promise<boolean> {
 
 /* ─── 加载入口 ─────────────────────────────── */
 
+let inflightLoad: Promise<void> | null = null;
+
 /**
  * 设置页数据入口（app.js 切入该页时调用，upgrade-panel 迁移完成后也调）。
- * 九个取数并行，各自失败各自降级 —— 一个接口挂了不该把整页拖成空白。
+ * 优先走单次聚合 bootstrap 请求，再分发到各子状态，避免入页时并发 25+ 条小请求；
+ * 若遇到旧版服务端不支持 bootstrap，则自动回退逐项加载。
  */
 export async function load({
   checkUpdate = false,
 }: { checkUpdate?: boolean } = {}): Promise<void> {
   if (checkUpdate) showCategory("about");
   else restoreCategory();
-  renderUnits();
-  publish({ panelLogin: readPanelLogin() });
-  window.dispatchEvent(new Event("wb:settings-load"));
-  await Promise.all([
-    loadSettings(),
-    loadLanExtras(),
-    loadRetention(),
-    loadTimeouts(),
-    loadStreamKeepalive(),
-    loadQueue(),
-    loadImageCompress(),
-    loadCaptchaPool(),
-    loadDebug(),
-    loadSanitize(),
-    loadMasking(),
-    loadThinkStrip(),
-    loadProviderOptions(),
-    loadPrivacy(),
-    loadDeveloperRoleCompat(),
-    loadReasoningCollapse(),
-    loadClineHeaders(),
-    loadCors(),
-    loadStorage(),
-    loadAccount(),
-    loadModelsDev(),
-    loadPricingSettings().catch(() => null),
-    reconnectDbRestore(),
-    // 托盘只检查版本，不能恢复下载任务后顺带启动已完成的安装包。
-    !window.wbServerConnection &&
-      (checkUpdate
-        ? shared().wbUpdatePanel?.check?.()
-        : shared().wbUpdatePanel?.load?.()),
-    window.wbServerConnection &&
-      (checkUpdate
-        ? shared().wbClientUpdatePanel?.check?.()
-        : shared().wbClientUpdatePanel?.load?.()),
-    // 「版本信息」也是独立岛（system-info-pane.tsx）：同样在切进设置页时重拉 ——
-    // 版本 / 运行时长 / 在途请求这些读数会随时间变，缓存一份旧的没有意义
-    shared().wbSystemInfoPane?.load?.(),
-  ]);
+  if (inflightLoad) {
+    if (checkUpdate) await shared().wbUpdatePanel?.check?.();
+    return inflightLoad;
+  }
+  const task = (async () => {
+    renderUnits();
+    publish({ panelLogin: readPanelLogin() });
+    window.dispatchEvent(new Event("wb:settings-load"));
+    await beginSettingsBootstrap();
+    await Promise.all([
+      loadSettings(),
+      loadLanExtras(),
+      loadRetention(),
+      loadTimeouts(),
+      loadStreamKeepalive(),
+      loadQueue(),
+      loadImageCompress(),
+      loadCaptchaPool(),
+      loadDebug(),
+      loadSanitize(),
+      loadMasking(),
+      loadThinkStrip(),
+      loadProviderOptions(),
+      loadPrivacy(),
+      loadDeveloperRoleCompat(),
+      loadReasoningCollapse(),
+      loadClineHeaders(),
+      loadCors(),
+      loadStorage(),
+      loadAccount(),
+      loadModelsDev(),
+      loadPricingSettings().catch(() => null),
+      reconnectDbRestore(),
+      // 托盘只检查版本，不能恢复下载任务后顺带启动已完成的安装包。
+      !window.wbServerConnection &&
+        (checkUpdate
+          ? shared().wbUpdatePanel?.check?.()
+          : shared().wbUpdatePanel?.load?.()),
+      window.wbServerConnection &&
+        (checkUpdate
+          ? shared().wbClientUpdatePanel?.check?.()
+          : shared().wbClientUpdatePanel?.load?.()),
+      // 「版本信息」也是独立岛（system-info-pane.tsx）：同样在切进设置页时重拉 ——
+      // 版本 / 运行时长 / 在途请求这些读数会随时间变，缓存一份旧的没有意义
+      getSnapshot().category === "system"
+        ? shared().wbSystemInfoPane?.load?.()
+        : undefined,
+    ]);
+  })().finally(() => {
+    if (inflightLoad === task) inflightLoad = null;
+  });
+  inflightLoad = task;
+  return task;
 }
 
 /* ─── 刷新按钮（各自的 toast 文案照旧） ─────── */

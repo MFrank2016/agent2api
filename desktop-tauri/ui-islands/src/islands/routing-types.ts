@@ -211,8 +211,17 @@ export type RoutingWorkspace = {
   };
   gateway: { port: number; host: string };
   stickyCount: number;
+  snapshotRev?: string;
+  unchanged?: false;
   updatedAt: number;
 };
+export type RoutingWorkspaceUnchanged = {
+  unchanged: true;
+  snapshotRev?: string;
+  updatedAt: number;
+};
+export type RoutingWorkspaceResponse =
+  RoutingWorkspace | RoutingWorkspaceUnchanged;
 export type RouteAttempt = {
   candidateId?: string;
   memberId?: string;
@@ -300,6 +309,10 @@ export type RoutingBridge = {
   }): Promise<RouteGroups>;
   previewRouting(payload: RoutePreviewInput): Promise<RoutePreview>;
   getRoutingWorkspace(model?: string): Promise<RoutingWorkspace>;
+  getRoutingWorkspace(
+    model: string | undefined,
+    options: { rev?: string },
+  ): Promise<RoutingWorkspaceResponse>;
   getRoutingFlow(
     query: import("./routing-flow-types").FlowQuery,
   ): Promise<

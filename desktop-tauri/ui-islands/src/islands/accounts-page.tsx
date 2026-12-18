@@ -196,7 +196,8 @@ function AccountsPage() {
   const hasAccounts =
     all.length > 0 || accountTotal() > 0 || serverGroups().length > 0;
   const total = accountTotal();
-  const listRevision = `${accountDetailsRevision()}:${accountListSignature(all)}`;
+  const listSignature = React.useMemo(() => accountListSignature(all), [all]);
+  const listRevision = `${accountDetailsRevision()}:${listSignature}`;
   const balanceRevision =
     accountBalanceRevision() + accountBalanceEventsRevision();
   const hidden = React.useMemo(() => hiddenAccounts(), [snapshotData]);

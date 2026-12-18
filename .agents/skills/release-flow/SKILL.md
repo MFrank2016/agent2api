@@ -16,17 +16,29 @@ description: Agent2API（workbuddy）仓库的协作与发版规范 —— 分�
 
 一次发版里两条同时适用：既要有版本号的确认，也要有日志的确认；用户说「继续」之后才动手。
 
+一次发版里两条同时适用：既要有版本号的确认，也要有日志的确认；用户说「继续」之后才动手。
+
+### 发版全程持续盯守（必须跟到完全结束）
+
+一旦用户确认并推送 tag 触发发版（正式版、beta 预发布版或独立插件均适用），**代理不得在推完 tag 或看到流水线刚起跑时就中途结束任务**，必须全程持续盯守直到本次发版彻底完成并通过验收：
+
+- **跟进方式**：使用定时复查（如 `schedule` 定时器，切勿用 `sleep` 阻塞或高频空轮询）分阶段持续跟踪，直到所有相关任务全部结束：
+  1. 源码仓库的派发工作流与质量门禁（`build.yml` 门禁等待 `frontend-artifacts` + `rust-tests`，以及插件仓库的 `wasm-build.yml` / `task-build.yml` / `collector-build.yml`）；
+  2. 构建仓库的全部构建与发布任务（主程序 `Agent2Builder/agent2api-releases` 的 `Release`、`docker` 与自动触发的 `publish-installers`；插件 `Agent2Builder/agent2api-providers-releases` 的各单包/批量构建任务）；
+  3. 终态验收：构建仓库 Release、源码仓库镜像 Release、Docker Hub / GHCR 镜像以及官网与 CDN 更新清单（`updates/app.json`、`updates/releases.json`、`plugins/catalog.json`）均已刷出本次目标版本且附件齐全。
+- **异常处理**：盯守过程中若发现任一环节失败、超时或卡住，第一时间拉取失败日志定位原因，按第 5 / 8 节规程补跑或向用户明确汇报排查结论，不把半成品或未验证的发版留给用户自己查。
+
 ## 0.5 三仓库发布拓扑（网关 / 构建 / 插件 / 索引，2026-10 起）
 
 构建不再在主仓库跑。发版涉及网关、构建、插件、索引四类仓库，各管一段，弄混了就会出现「tag 推上去了，但没人收到更新」这类静默故障。
 
-| 仓库 | 角色 | 里面有什么 |
-|---|---|---|
-| **主程序源码** | `aimod-cc/Agent2API`（当前仓库） | 源码、文档、`.github/workflows/build.yml`（推 `v*` tag 只做派发，不编译） |
-| **独立插件源码** | `Agent2Providers` / `Agent2WebProviders` / `Agent2TaskPlugins` / `Agent2LocalCollectors`（子目录 `plugin/`） | 单提供商独立 WASM 包与 SDK、定时任务插件与本机用量采集插件；分别通过 `wasm-build.yml`（`wasm-<id>-v*`）、`task-build.yml`（`task-<id>-v*`）、`collector-build.yml`（`collector-<id>-v*`）及批量 `build.yml`（`v*`）派发构建 |
-| **主程序构建仓库** | `Agent2Builder/agent2api-releases` | `release.yml` 构建全平台包，`publish-installers.yml` 校验安装包、镜像源码仓库并向官网后台上报发布，`docker.yml` 发布双架构镜像。**主程序签名密钥只在这里** |
-| **插件构建仓库** | `Agent2Builder/agent2api-providers-releases` | `wasm-release.yml` / `wasm-batch-release.yml` / `task-release.yml` / `collector-release.yml` / `publish-wasm-artifacts.yml` 构建并签名各类型插件包、同步发布到官网后台 |
-| **官网、后台与 R2 / CDN** | `Agent2API-Website`（`agent2api.dev`）、`Agent2API-Admin`（`oyl.agent2api.dev`）、`cdn.agent2api.dev` | 接收 CI 带签名上报（`/api/ci/releases`、`/api/ci/plugins`），托管安装包与插件包，并生成 CDN feed（`cdn.agent2api.dev/agent2api/feeds/...`）供客户端优先读取，兜底走 `agent2api.dev/api/...` |
+| 仓库                      | 角色                                                                                                         | 里面有什么                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **主程序源码**            | `aimod-cc/Agent2API`（当前仓库）                                                                             | 源码、文档、`.github/workflows/build.yml`（推 `v*` tag 只做派发，不编译）                                                                                                                                                                                                                                                                        |
+| **独立插件源码**          | `Agent2Providers` / `Agent2WebProviders` / `Agent2TaskPlugins` / `Agent2LocalCollectors`（子目录 `plugin/`） | 单提供商独立 WASM 包与 SDK、定时任务插件与本机用量采集插件；分别通过 `wasm-build.yml`（`wasm-<id>-v*`）、`task-build.yml`（`task-<id>-v*`）、`collector-build.yml`（`collector-<id>-v*`）及批量 `build.yml`（`v*`）派发构建                                                                                                                      |
+| **主程序构建仓库**        | `Agent2Builder/agent2api-releases`                                                                           | `release.yml` 构建全平台包，`publish-installers.yml` 校验安装包、镜像源码仓库并向官网后台上报发布，`docker.yml` 发布双架构镜像。**主程序签名密钥只在这里**                                                                                                                                                                                       |
+| **插件构建仓库**          | `Agent2Builder/agent2api-providers-releases`                                                                 | `wasm-release.yml` / `wasm-batch-release.yml` / `task-release.yml` / `collector-release.yml` / `publish-wasm-artifacts.yml` 构建并签名各类型插件包、同步发布到官网后台                                                                                                                                                                           |
+| **官网、后台与 R2 / CDN** | `Agent2API-Website`（`agent2api.dev`）、`Agent2API-Admin`（`oyl.agent2api.dev`）、`cdn.agent2api.dev`        | 均部署于 Cloudflare Workers 并接入 GitHub 自动构建（推送到对应仓库 `main` 即可自动构建上线，可用 Cloudflare CLI `wrangler` 查看部署记录与实时日志）；接收 CI 带签名上报（`/api/ci/releases`、`/api/ci/plugins`），托管安装包与插件包，并生成 CDN feed（`cdn.agent2api.dev/agent2api/feeds/...`）供客户端优先读取，兜底走 `agent2api.dev/api/...` |
 
 > 注：插件签名私钥在**插件构建仓库** `Agent2Builder/agent2api-providers-releases`，主程序签名密钥在 `Agent2Builder/agent2api-releases`；两边凭据互不复用。
 
@@ -89,10 +101,10 @@ Agent2plugin/Agent2plugin
 
 ## 1. 分支落脚点：日常只碰 beta，发版才动 main
 
-| 分支 | 角色 | 什么时候动它 |
-|---|---|---|
-| `beta` | 集成分支（默认落脚点） | 日常修改、合并 PR、解冲突 —— 一律先到这里 |
-| `main` | 发版分支 | 只在构建发版时：切 main、把 beta 合进来、打 tag |
+| 分支   | 角色                   | 什么时候动它                                    |
+| ------ | ---------------------- | ----------------------------------------------- |
+| `beta` | 集成分支（默认落脚点） | 日常修改、合并 PR、解冲突 —— 一律先到这里       |
+| `main` | 发版分支               | 只在构建发版时：切 main、把 beta 合进来、打 tag |
 
 - **合并 PR 时 base 选 `beta`**，不要选 `main`。合进 `main` 等于把还没发布的改动提前塞进发版分支；之后还得反过来把 main 合回 beta，平白多一次合并提交、多一次冲突机会。已经把 PR 开成 base=main 的，先在 PR 页面把 base 改成 `beta` 再合。
 - **本地改动也提交到 `beta`**（写代码、改文档、解冲突都算），推 `origin/beta`；合并结果的核对、构建自检都在 beta 上做完。
@@ -204,14 +216,14 @@ gh run list --repo Agent2Builder/agent2api-releases --limit 4
 
 推 `v*` tag 后，**源码仓库**只跑 `build.yml` 的 `dispatch` job（约 10 秒）；它向构建仓库派发，**构建仓库**里的两个工作流同时开跑：
 
-| 工作流（跑在构建仓库） | 产出 | 说明 |
-|---|---|---|
-| `release.yml` → `publish-installers.yml` | 桌面端、服务端与手机端构建产物 | 构建任务为 `macos`、`windows`、`linux-desktop`、`linux-server`（amd64 / arm64）、`windows-server`、`android`、`ios`。七个任务全部成功后，`publish-installers.yml` 由**完成事件自动触发**（`workflow_run`）：校验十份桌面 / 服务端附件并发布，再同步一份到源码仓库。手机安装包只保留 Actions artifact。插件仍由独立插件构建仓库发布 |
-| `docker.yml` | Docker Hub `aimodcc/agent2api:<版本>` 与 GHCR `ghcr.io/aimod-cc/agent2api:<版本>`，amd64 / arm64 双架构 | 正式版发布 `<版本>` + `:latest`；beta 预发布发布 `<版本>` + 滚动 `:beta`，**不移动 `:latest`**；手动 `workflow_dispatch` 且不填 ref 时只出 `:dev`，不移动 `:beta` 或 `:latest`。两个仓库推的是同一份清单 |
+| 工作流（跑在构建仓库）                   | 产出                                                                                                    | 说明                                                                                                                                                                                                                                                                                                                               |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `release.yml` → `publish-installers.yml` | 桌面端、服务端与手机端构建产物                                                                          | 构建任务为 `macos`、`windows`、`linux-desktop`、`linux-server`（amd64 / arm64）、`windows-server`、`android`、`ios`。七个任务全部成功后，`publish-installers.yml` 由**完成事件自动触发**（`workflow_run`）：校验十份桌面 / 服务端附件并发布，再同步一份到源码仓库。手机安装包只保留 Actions artifact。插件仍由独立插件构建仓库发布 |
+| `docker.yml`                             | Docker Hub `aimodcc/agent2api:<版本>` 与 GHCR `ghcr.io/aimod-cc/agent2api:<版本>`，amd64 / arm64 双架构 | 正式版发布 `<版本>` + `:latest`；beta 预发布发布 `<版本>` + 滚动 `:beta`，**不移动 `:latest`**；手动 `workflow_dispatch` 且不填 ref 时只出 `:dev`，不移动 `:beta` 或 `:latest`。两个仓库推的是同一份清单                                                                                                                           |
 
 **源码仓库的 `build.yml` 只做派发，`docker.yml` 已整体删除** —— 镜像构建现在只在构建仓库里跑（源码仓库保留那份只会让人误以为它还在工作）。
 
-跟踪进度：
+跟踪进度（**必须持续盯守至 `Release`、`docker`、`publish-installers` 全部绿灯并完成第 7 节验收，不得中途撤退**）：
 
 ```bash
 gh run list --repo Agent2Builder/agent2api-releases --limit 4
@@ -396,11 +408,11 @@ gh run list --repo Agent2Builder/agent2api-releases --limit 4
 
 本机 `gh` 同时登录多个账号时，**日常活动账号保持主账号 `aimod-cc` 即可**；操作其他组织仓库时临时取用对应账号令牌，不要来回改全局默认登录态（遇到仓库 404 先查是否用错了账号）：
 
-| 仓库 | 归属账号 / `gh auth token --user` | 常见动作 |
-|---|---|---|
-| `aimod-cc/Agent2API` | `aimod-cc` | 推主程序分支 / tag、查看源码仓库 CI、查看镜像 Release |
-| `ProvidersPlugin/Agent2Providers`、`Agent2WebProviders`、`Agent2TaskPlugins`、`Agent2LocalCollectors` | `aimodcc` | 推插件 `beta` / `main` / tag、手动触发单包构建工作流 |
-| `Agent2Builder/agent2api-releases`、`Agent2Builder/agent2api-providers-releases` | `Agent2Builder` | 查看构建 run、检查双边产物 Release、补跑 `publish-installers.yml` |
+| 仓库                                                                                                  | 归属账号 / `gh auth token --user` | 常见动作                                                          |
+| ----------------------------------------------------------------------------------------------------- | --------------------------------- | ----------------------------------------------------------------- |
+| `aimod-cc/Agent2API`                                                                                  | `aimod-cc`                        | 推主程序分支 / tag、查看源码仓库 CI、查看镜像 Release             |
+| `ProvidersPlugin/Agent2Providers`、`Agent2WebProviders`、`Agent2TaskPlugins`、`Agent2LocalCollectors` | `aimodcc`                         | 推插件 `beta` / `main` / tag、手动触发单包构建工作流              |
+| `Agent2Builder/agent2api-releases`、`Agent2Builder/agent2api-providers-releases`                      | `Agent2Builder`                   | 查看构建 run、检查双边产物 Release、补跑 `publish-installers.yml` |
 
 推送插件标签或核对 CDN 目录时，直接使用 `node scripts/release-plugins.mjs push-tags --yes` / `verify` 会自动绑定对应账号凭据与 GitHub 代理。
 
@@ -408,15 +420,15 @@ gh run list --repo Agent2Builder/agent2api-releases --limit 4
 
 **构建、签名与官网上报用的 secret 分别放在对应构建仓库（主程序 `Agent2Builder/agent2api-releases` 与插件 `Agent2Builder/agent2api-providers-releases`）**，各源码仓库只需保留向对应构建仓库派发事件所需的令牌。
 
-| secret | 在哪 | 用途 | 缺了会怎样 |
-|---|---|---|---|
-| `AGENT2API_PLUGIN_KEY` | 插件 Release 仓库 | 插件包 ed25519 签名私钥 | 产物未签名，网关安装时标黄 |
-| `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` | 构建仓库 | APK 签名 | `android` job 直接红 |
-| `IOS_CERTIFICATE_BASE64` / `IOS_CERTIFICATE_PASSWORD` / `IOS_PROVISIONING_PROFILE` / `IOS_TEAM_ID` | 构建仓库 | iOS 签名 | 产出未签名 IPA（可 AltStore 重签），不报错 |
-| `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` | 构建仓库 | 推 Docker Hub | 镜像工作流明确失败 |
-| `GHCR_TOKEN` | 构建仓库 | 推 GHCR。**必须是 aimod-cc 账号**、仅 `write:packages` 的 classic PAT（内置 `GITHUB_TOKEN` 只认构建账号自己的命名空间，跨账号会被拒） | 镜像工作流明确失败 |
-| `SOURCE_RELEASE_TOKEN` | **构建仓库** | 同步主仓库 Release，限定源码仓库 Contents: write | `mirror` 明确失败，可单独重跑 |
-| `BUILDER_DISPATCH_TOKEN` | **源码仓库** | 向构建仓库派发 `repository_dispatch` | tag 推上去后什么都不会发生 |
+| secret                                                                                                 | 在哪              | 用途                                                                                                                                  | 缺了会怎样                                 |
+| ------------------------------------------------------------------------------------------------------ | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| `AGENT2API_PLUGIN_KEY`                                                                                 | 插件 Release 仓库 | 插件包 ed25519 签名私钥                                                                                                               | 产物未签名，网关安装时标黄                 |
+| `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` | 构建仓库          | APK 签名                                                                                                                              | `android` job 直接红                       |
+| `IOS_CERTIFICATE_BASE64` / `IOS_CERTIFICATE_PASSWORD` / `IOS_PROVISIONING_PROFILE` / `IOS_TEAM_ID`     | 构建仓库          | iOS 签名                                                                                                                              | 产出未签名 IPA（可 AltStore 重签），不报错 |
+| `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN`                                                               | 构建仓库          | 推 Docker Hub                                                                                                                         | 镜像工作流明确失败                         |
+| `GHCR_TOKEN`                                                                                           | 构建仓库          | 推 GHCR。**必须是 aimod-cc 账号**、仅 `write:packages` 的 classic PAT（内置 `GITHUB_TOKEN` 只认构建账号自己的命名空间，跨账号会被拒） | 镜像工作流明确失败                         |
+| `SOURCE_RELEASE_TOKEN`                                                                                 | **构建仓库**      | 同步主仓库 Release，限定源码仓库 Contents: write                                                                                      | `mirror` 明确失败，可单独重跑              |
+| `BUILDER_DISPATCH_TOKEN`                                                                               | **源码仓库**      | 向构建仓库派发 `repository_dispatch`                                                                                                  | tag 推上去后什么都不会发生                 |
 
 **GitHub 的 secret 值读不回来**（设计如此），所以「把 secret 从 A 仓库搬到 B 仓库」只能由人重新填一遍，不能脚本复制。迁移构建仓库时按上表逐项重配。
 

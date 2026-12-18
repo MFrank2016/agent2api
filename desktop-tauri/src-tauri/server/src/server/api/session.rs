@@ -35,6 +35,7 @@ use axum::extract::{Json, OriginalUri, Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use crate::server::api::health::UNCONFIGURED_REASON;
 use crate::server::config;
@@ -68,6 +69,14 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
         .get("configured")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let include_models = !query
+        .get("models")
+        .is_some_and(|value| matches!(value.trim(), "0" | "false" | "none" | "off"));
+    let expected_rev = query
+        .get("rev")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
     let expected_icons_rev = query
         .get("iconsRev")
         .map(|value| value.trim())
@@ -77,6 +86,14 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
         crate::server::core::plugin_host::provider_icons_with_rev,
     );
     let icons_unchanged = expected_icons_rev.as_deref() == Some(provider_icons_rev.as_str());
+    let models_sent = include_models && !index_only;
+    let models = if models_sent {
+        crate::server::core::blocking::in_place(|| {
+            crate::server::core::providers::catalog::session_models(state.store())
+        })
+    } else {
+        Vec::new()
+    };
     let mut payload = json!({
         "health": {
             "upstreamConfigured": configured,
@@ -120,6 +137,7 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
         // 没申报的家不在表里 —— 界面走自己的兜底表，旧插件照常工作。
         "accountFeatures": account_features(),
         "claimVerificationProviders": crate::server::core::plugin_host::wasm::claim_verification_providers(),
+        "claimVerificationPending": crate::server::core::plugin_host::wasm::verification::waiting_targets(),
         "accountVerificationProviders": crate::server::core::plugin_host::wasm::account_verification_providers(),
         "desktopLaunch": crate::server::core::plugin_host::wasm::desktop_launch::summaries(),
         "desktopLaunchHost": crate::server::core::plugin_host::wasm::desktop_launch::host_status(),
@@ -127,17 +145,41 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
         "pluginStartup": plugin_startup,
     });
     // 账号页只读 lastRequestModel 字符串，不消费模型目录（1.45MB）；其它页面仍按需取完整目录。
-    if !index_only {
-        payload["models"] = json!(crate::server::core::blocking::in_place(|| {
-            crate::server::core::providers::catalog::session_models(state.store())
-        }));
+    // 模型目录真值（对照 server.mjs 802-804 的字段形状 {id, name, isDefault, credits}）：
+    // 来源是聚合目录（providers::catalog::session_models），与 GET /v1/models 同一份合并结果。
+    if models_sent {
+        payload["models"] = json!(models);
     }
+    let rev = session_revision(&payload, models_sent);
+    if icons_unchanged && expected_rev.as_deref() == Some(rev.as_str()) {
+        return ok_json(json!({ "unchanged": true, "rev": rev }));
+    }
+    payload["rev"] = Value::String(rev);
     if icons_unchanged {
         payload["providerIconsUnchanged"] = Value::Bool(true);
     } else {
         payload["providerIcons"] = provider_icons;
     }
     ok_json(payload)
+}
+
+fn session_revision(payload: &Value, include_models: bool) -> String {
+    let mut canonical = payload.clone();
+    if let Some(startup) = canonical.get_mut("pluginStartup").and_then(Value::as_object_mut) {
+        startup.remove("now");
+    }
+    if let Some(sorting) = canonical
+        .get_mut("accounts")
+        .and_then(|accounts| accounts.get_mut("sorting"))
+        .and_then(Value::as_object_mut)
+    {
+        sorting.remove("updatedAt");
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(if include_models { b"m1" } else { b"m0" });
+    hasher.update(canonical.to_string().as_bytes());
+    let digest = format!("{:x}", hasher.finalize());
+    digest[..16].to_string()
 }
 
 /// 插件与内置订阅共用的公开账号能力表。
@@ -2033,6 +2075,26 @@ fn callback_preserves_forwarded_scheme_and_raw_query() {
     assert_eq!(original_callback_url(&uri, &headers).unwrap(), format!("http://login.example:8443{path}"));
     let absolute: Uri = format!("https://example.org{path}").parse().unwrap();
     assert_eq!(original_callback_url(&absolute, &headers).unwrap(), absolute.to_string());
+}
+
+#[test]
+fn session_revision_changes_when_provider_groups_change() {
+    let base = json!({
+        "accounts": {
+            "accounts": [],
+            "providerGroups": { "groups": [], "assignments": {} }
+        }
+    });
+    let updated = json!({
+        "accounts": {
+            "accounts": [],
+            "providerGroups": {
+                "groups": [{ "id": "pg-1", "name": "订阅组", "color": "blue" }],
+                "assignments": { "workbuddy": "pg-1" }
+            }
+        }
+    });
+    assert_ne!(session_revision(&base, true), session_revision(&updated, true));
 }
 
 // ─── POST /api/session/refresh ──────────────────────────────

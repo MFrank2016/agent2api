@@ -322,6 +322,7 @@ const DOMAIN_RULES = [
       "provider-pricing-dialog.tsx",
       "model-test-dialog.tsx",
       "model-test-result.tsx",
+      "model-test-store.ts",
       "model-test-image-controls.tsx",
       "model-test-image-result.tsx",
       "model-fingerprint-result.tsx",

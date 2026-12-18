@@ -568,18 +568,26 @@ function GeneralPane({ snap }: { snap: SettingsSnapshot }) {
               {isMac ? (
                 <>
                   <SwitchRow
-                    id='settings-show-tray-icon'
-                    label={t('显示顶部菜单栏托盘图标')}
+                    id="settings-show-tray-icon"
+                    label={t("显示顶部菜单栏托盘图标")}
                     checked={app.showTrayIcon}
-                    disabled={snap.busy === 'app'}
-                    onCheckedChange={next => void saveToggle('showTrayIcon', next)}
+                    disabled={snap.busy === "app"}
+                    onCheckedChange={(next) =>
+                      void saveToggle("showTrayIcon", next)
+                    }
                   />
                   <SwitchRow
-                    id='settings-hide-dock-when-minimized'
-                    label={t('隐藏到托盘时隐藏程序坞图标')}
+                    id="settings-hide-dock-when-minimized"
+                    label={t("隐藏到托盘时隐藏程序坞图标")}
                     checked={app.hideDockWhenMinimized}
-                    disabled={snap.busy === 'app' || !app.closeToTray || !app.showTrayIcon}
-                    onCheckedChange={next => void saveToggle('hideDockWhenMinimized', next)}
+                    disabled={
+                      snap.busy === "app" ||
+                      !app.closeToTray ||
+                      !app.showTrayIcon
+                    }
+                    onCheckedChange={(next) =>
+                      void saveToggle("hideDockWhenMinimized", next)
+                    }
                   />
                 </>
               ) : null}
@@ -2683,7 +2691,16 @@ function SettingsPage() {
     entry: SettingsSearchEntry;
     seq: number;
   } | null>(null);
+  const [mountedCategories, setMountedCategories] = React.useState<
+    ReadonlySet<string>
+  >(() => new Set([snap.category]));
   const searching = searchQuery.trim().length > 0;
+
+  React.useEffect(() => {
+    setMountedCategories((prev) =>
+      prev.has(snap.category) ? prev : new Set([...prev, snap.category]),
+    );
+  }, [snap.category]);
 
   const searchGroups = React.useMemo(
     () =>
@@ -2697,6 +2714,10 @@ function SettingsPage() {
       searchGroups.flatMap((group) => group.items.map((item) => item.entry)),
     [searchGroups],
   );
+
+  React.useEffect(() => {
+    if (snap.category === "system") void shared().wbSystemInfoPane?.load?.();
+  }, [snap.category]);
 
   React.useEffect(() => {
     setSearchActiveIndex(0);
@@ -2862,13 +2883,17 @@ function SettingsPage() {
           </div>
         )}
         <div className={paneClass("general")} data-cat="general">
-          <GeneralPane snap={snap} />
+          {mountedCategories.has("general") ? (
+            <GeneralPane snap={snap} />
+          ) : null}
         </div>
         {/* AI 助手的配置已搬到助手页自己的「助手设置」抽屉
             （assistant-settings-drawer.tsx）—— 换模型 / 调工具都是聊天当中会做的
             事，留在设置页意味着每次都要离开对话再切回来。 */}
         <div className={paneClass("display")} data-cat="display">
-          <DisplayPane snap={snap} />
+          {mountedCategories.has("display") ? (
+            <DisplayPane snap={snap} />
+          ) : null}
         </div>
         <div className={paneClass("gateway")} data-cat="gateway">
           {!target() && <NetworkAccessPanel snap={snap} />}
@@ -2881,22 +2906,30 @@ function SettingsPage() {
             active={snap.category === "gateway"}
           />
           <UsageSchedulePanel active={snap.category === "gateway"} />
-          <GatewayPane snap={snap} panels={adminPanels} />
+          {mountedCategories.has("gateway") ? (
+            <GatewayPane snap={snap} panels={adminPanels} />
+          ) : null}
         </div>
         <div className={paneClass("timeout")} data-cat="timeout">
           <TimeoutPane snap={snap} />
         </div>
         <div className={paneClass("security")} data-cat="security">
-          <SecurityPane snap={snap} />
+          {mountedCategories.has("security") ? (
+            <SecurityPane snap={snap} />
+          ) : null}
         </div>
         <div className={paneClass("account")} data-cat="account">
-          <AccountPane snap={snap} />
+          {mountedCategories.has("account") ? (
+            <AccountPane snap={snap} />
+          ) : null}
         </div>
         <div className={paneClass("notifications")} data-cat="notifications">
-          <NotificationSettingsPanel />
+          {mountedCategories.has("notifications") ? (
+            <NotificationSettingsPanel />
+          ) : null}
         </div>
         <div className={paneClass("data")} data-cat="data">
-          <DataPane snap={snap} />
+          {mountedCategories.has("data") ? <DataPane snap={snap} /> : null}
         </div>
         <div className={paneClass("feedback")} data-cat="feedback">
           <FeedbackPane />
@@ -2970,7 +3003,7 @@ function mount(): void {
   pageRoot = createRoot(section);
   flushSync(() => {
     pageRoot?.render(
-      <IslandErrorBoundary mode='page' scope='SettingsPage'>
+      <IslandErrorBoundary mode="page" scope="SettingsPage">
         <SettingsPage />
       </IslandErrorBoundary>,
     );
