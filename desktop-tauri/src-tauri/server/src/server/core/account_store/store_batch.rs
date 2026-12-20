@@ -208,7 +208,9 @@ impl AccountStore {
                 group.conditions.iter().any(|condition| {
                     !matches!(
                         condition.metric,
-                        limiter::types::Metric::Tokens | limiter::types::Metric::Requests
+                        limiter::types::Metric::Tokens
+                            | limiter::types::Metric::Requests
+                            | limiter::types::Metric::TimeWindow
                     )
                 })
             })
@@ -560,7 +562,9 @@ impl AccountStore {
     pub fn remove_missing_plugin_accounts(&self) -> Result<Value, AccountStoreError> {
         let ids = self.missing_plugin_account_ids();
         if ids.is_empty() {
-            return Ok(json!({ "removed": [], "failed": [], "list": self.list_visible_accounts() }));
+            return Ok(
+                json!({ "removed": [], "failed": [], "list": self.list_visible_accounts() }),
+            );
         }
         self.batch_remove(&ids)
     }

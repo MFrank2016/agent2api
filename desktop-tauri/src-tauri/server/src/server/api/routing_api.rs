@@ -211,13 +211,26 @@ pub(crate) fn queue_for_accounts(state: &ServerState, model: Option<String>, acc
     let facts = crate::server::core::limiter::sources::facts();
     let limiter_counts = crate::server::core::limiter::counter::facts();
     let mut free_cache = crate::server::core::limiter::evaluate::FreeModelCache::default();
-    let limiter_blocked: HashSet<String> = scoped
-        .iter()
-        .filter(|account| crate::server::core::limiter::evaluate::blocked_cached(
-            account, &keys.for_account(account), &facts, &limiter_counts, now, &mut free_cache,
-        ))
-        .filter_map(|account| routing::account_id(account).map(str::to_string))
-        .collect();
+    let mut limiter_blocked: HashSet<String> = HashSet::new();
+    let mut limiter_reasons: HashMap<String, (String, i64)> = HashMap::new();
+    let mut limiter_deprioritized: HashMap<String, (String, i64)> = HashMap::new();
+    for account in &scoped {
+        let Some(id) = routing::account_id(account) else { continue };
+        let key = crate::server::core::routing_groups::attempt_key(account);
+        let model_key = keys.for_account(account);
+        if let Some(info) = crate::server::core::limiter::evaluate::block_info_cached(
+            account, &model_key, &facts, &limiter_counts, now, &mut free_cache,
+        ) {
+            limiter_blocked.insert(id.to_string());
+            if !info.0.is_empty() || info.1 > 0 {
+                limiter_reasons.insert(key, info);
+            }
+        } else if let Some(info) = crate::server::core::limiter::evaluate::deprioritized_info_cached(
+            account, &model_key, &facts, &limiter_counts, now, &mut free_cache,
+        ) {
+            limiter_deprioritized.insert(key, info);
+        }
+    }
     let settings = config::routing_settings_for_model(model.as_deref().unwrap_or(""));
     let strategies = config::routing_strategy_settings();
     // 余额事实表：余额加权的权重来源（未知余额的账号不在表里）

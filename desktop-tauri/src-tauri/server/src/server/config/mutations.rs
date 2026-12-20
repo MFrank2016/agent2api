@@ -92,6 +92,11 @@ fn try_update_raw_fields_inner<T, E>(
     {
         next.compact_routes = super::compact_routes::from_raw(&next.raw);
     }
+    if next.raw.get(super::safeguards::KEY_SAFEGUARDS)
+        != previous.raw.get(super::safeguards::KEY_SAFEGUARDS)
+    {
+        next.safeguards = super::safeguards::from_raw(&next.raw);
+    }
     if next.raw.get(super::title_routes::KEY_TITLE_ROUTES)
         != previous.raw.get(super::title_routes::KEY_TITLE_ROUTES)
     {

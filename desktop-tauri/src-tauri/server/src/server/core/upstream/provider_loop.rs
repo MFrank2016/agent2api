@@ -1064,8 +1064,10 @@ async fn attempt_queue(
                             .map(|account| cooldown_keys.for_account(account))
                             .unwrap_or_else(|| cooldown_keys.for_provider(&failed_target.provider));
                         service.route.sticky_bind(
-                            &conv_key, &model, &attempt_key, sticky_source, logging::now_ms(),
-                            ctx.routing.settings.sticky.ttl_ms().unwrap_or(0), sticky_generation,
+                            &conv_key, &model, &attempt_key, sticky_source,
+                            ctx.routing.api_key_id.as_deref(), ctx.routing.api_key_name.as_deref(),
+                            logging::now_ms(), ctx.routing.settings.sticky.ttl_ms().unwrap_or(0),
+                            sticky_generation,
                         );
                         note_route_success(
                             service,
@@ -1233,8 +1235,10 @@ async fn attempt_queue(
                             .map(|account| cooldown_keys.for_account(account))
                             .unwrap_or_else(|| cooldown_keys.for_provider(provider_id));
                         service.route.sticky_bind(
-                            &conv_key, &model, &attempt_key, sticky_source, logging::now_ms(),
-                            ctx.routing.settings.sticky.ttl_ms().unwrap_or(0), sticky_generation,
+                            &conv_key, &model, &attempt_key, sticky_source,
+                            ctx.routing.api_key_id.as_deref(), ctx.routing.api_key_name.as_deref(),
+                            logging::now_ms(), ctx.routing.settings.sticky.ttl_ms().unwrap_or(0),
+                            sticky_generation,
                         );
                         // 会话式路径的发送体真名在 attempt_stateful 内部（已用它对
                         // `cap_cleared`）；这里拿到的是请求名，仅作为成功清 rest 的
@@ -1942,6 +1946,7 @@ async fn attempt_queue(
                     ) {
                         service.route.sticky_bind(
                             &conv_key, &model, &attempt_key, sticky_source,
+                            ctx.routing.api_key_id.as_deref(), ctx.routing.api_key_name.as_deref(),
                             logging::now_ms(), route_settings.sticky.ttl_ms().unwrap_or(0),
                             sticky_generation,
                         );

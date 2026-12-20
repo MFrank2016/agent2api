@@ -34,16 +34,8 @@ impl AutoCheckin {
     }
 
     async fn fire_planned(&self, id: &str, source: &str) -> Option<Value> {
-        let guard = {
-            let mut inner = self.lock();
-            if inner.running {
-                return None;
-            }
-            inner.running = true;
-            RunningGuard {
-                inner: self.inner.clone(),
-            }
-        };
+        // 抢不到「执行中」标记：上一次（定时那一轮，或面板上的手动批量）还在跑，本轮跳过
+        let guard = self.try_claim()?;
         let schedule = self
             .planned_schedules()
             .into_iter()

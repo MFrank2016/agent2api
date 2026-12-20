@@ -101,20 +101,14 @@
           window.workbuddyDesktop.platform !== "web"
         ) {
           document.write(
-            '<script src="i18n/combined/' +
-              locale +
-              '.js?v=3.7.3"><\/script>',
+            '<script src="i18n/combined/' + locale + '.js?v=3.7.3"><\/script>',
           );
         } else {
           document.write(
-            '<script src="i18n/' +
-              locale +
-              '/login.js?v=3.7.3"><\/script>',
+            '<script src="i18n/' + locale + '/login.js?v=3.7.3"><\/script>',
           );
           document.write(
-            '<script src="i18n/' +
-              locale +
-              '/accounts.js?v=3.7.3"><\/script>',
+            '<script src="i18n/' + locale + '/accounts.js?v=3.7.3"><\/script>',
           );
         }
       })();
@@ -606,7 +600,14 @@
                 ? "首次使用：创建一个管理员账号，用于登录此面板"
                 : "请输入管理员账号与密码";
               button.textContent = isSetup ? "创建账号并进入面板" : "登录";
-              if (isSetup) $("password").placeholder = "设置密码（至少 8 位）";
+              var passwordEl = $("password");
+              if (passwordEl) {
+                passwordEl.setAttribute(
+                  "autocomplete",
+                  isSetup ? "new-password" : "current-password",
+                );
+                if (isSetup) passwordEl.placeholder = "设置密码（至少 8 位）";
+              }
               captchaRequired = data.captchaEnabled !== false;
               widget.style.display = captchaRequired ? "" : "none";
               if (data.captchaError) {
