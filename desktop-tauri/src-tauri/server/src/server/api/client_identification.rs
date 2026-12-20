@@ -27,6 +27,10 @@ fn response(result: Result<Value, GatewayError>) -> Response {
     }
 }
 
+pub(super) fn snapshot() -> Value {
+    view().unwrap_or(Value::Null)
+}
+
 pub async fn get_settings() -> Response { response(view()) }
 
 #[derive(Deserialize)]

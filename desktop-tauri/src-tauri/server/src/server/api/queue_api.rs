@@ -33,8 +33,12 @@ use crate::server::logging;
 use crate::server::ServerState;
 
 /// GET /api/queue
+pub(super) fn snapshot() -> Value {
+    queue_json(config::queue_settings())
+}
+
 pub async fn get_queue(State(_state): State<ServerState>) -> Response {
-    ok_json(queue_json(config::queue_settings()))
+    ok_json(snapshot())
 }
 
 /// PUT /api/queue —— body `{queueMaxWaits?, queueWaitSeconds?}`

@@ -352,3 +352,26 @@ fn gemini_without_visible_thought_chunks_still_excludes_reasoning_tokens() {
         DecodeMetricsOutcome::exact(300, 2000)
     );
 }
+
+#[test]
+fn stream_timing_feed_splits_events_identically() {
+    let wire = concat!(
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\" world\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"tail-no-blank\"}}]}\n",
+    );
+    let raw = wire.as_bytes();
+    let mut whole = StreamTimingTracker::new();
+    let _ = whole.feed_at(raw, 1000);
+    let expected = whole.finish_at(5000);
+    assert_eq!(expected.first_content_at, Some(1000));
+
+    for split in [1usize, 7, 23, 60, 128, raw.len() - 1] {
+        let mut tracker = StreamTimingTracker::new();
+        let _ = tracker.feed_at(&raw[..split], 1000);
+        let _ = tracker.feed_at(&raw[split..], 1000);
+        let summary = tracker.finish_at(5000);
+        assert_eq!(summary, expected, "split={split}");
+    }
+}

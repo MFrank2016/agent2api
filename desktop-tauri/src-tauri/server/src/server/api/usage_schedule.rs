@@ -23,8 +23,12 @@ use crate::server::logging;
 use crate::server::ServerState;
 
 /// GET /api/usage-schedule —— 返回当前全局余额自动查询调度策略。
+pub(super) fn snapshot() -> Value {
+    state_json(config::usage_schedule_settings())
+}
+
 pub async fn get_usage_schedule(State(_state): State<ServerState>) -> Response {
-    ok_json(state_json(config::usage_schedule_settings()))
+    ok_json(snapshot())
 }
 
 /// PUT /api/usage-schedule —— 允许部分字段或全量更新，全部校验通过后才落盘。

@@ -217,15 +217,22 @@ impl StreamTimingTracker {
         }
 
         let mut newly_recorded_first = None;
-        while let Some(end) = find_event_end(&self.pending) {
-            let event = self.pending[..end].to_vec();
-            self.pending.drain(..end);
-            if let Some(first) = self.consume_event(&event, now_ms) {
+        // 局部接管 pending，事件直接借用切片交给 consume_event（不逐事件复制），结束后一次 drain
+        let mut pending = std::mem::take(&mut self.pending);
+        let mut cursor = 0usize;
+        while let Some(offset) = find_event_end(&pending[cursor..]) {
+            let end = cursor + offset;
+            if let Some(first) = self.consume_event(&pending[cursor..end], now_ms) {
                 if newly_recorded_first.is_none() {
                     newly_recorded_first = Some(first);
                 }
             }
+            cursor = end;
         }
+        if cursor > 0 {
+            pending.drain(..cursor);
+        }
+        self.pending = pending;
         if self.pending.is_empty() && self.pending.capacity() > 16 * 1024 {
             self.pending = Vec::new();
         }

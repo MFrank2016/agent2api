@@ -36,6 +36,12 @@ use crate::server::ServerState;
 pub async fn accounts_usage(state: &ServerState, query: &str) -> Response {
     // 空串与缺失同义（前端 `''` 时不带 id），所以这里 filter 掉空值再往下传
     let id = query_param(query, "id").filter(|value| !value.is_empty());
+    if id.is_none() {
+        return match usage_query::recent_usage_snapshot_with_refresh(state.store()) {
+            Ok(report) => ok_json(report),
+            Err(error) => management_error(error.status_code as i32, error.message),
+        };
+    }
     match usage_query::query_all(state.store(), id.as_deref()).await {
         Ok(report) => ok_json(report),
         Err(error) => management_error(error.status_code as i32, error.message),

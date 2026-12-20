@@ -277,7 +277,7 @@ fn resolve_model_for(
         // 客户端没点名 → 网关默认。三级回落链的候选集合走
         // `default_model_catalog()`（按「认不认默认模型概念」收窄后的聚合清单）：
         // 一家都不认时不注入 model，按「未指定」处理（让上游用它自己的默认）
-        let snapshot = config::current();
+        let snapshot = config::current_arc();
         let default_model = snapshot.default_model();
         // 白名单收窄：不限制时 `allowed` 恒真，等价于原逻辑（零行为差异）
         let allowed = |name: &str| key_scope::allows_model_or_group(scope, name);
@@ -586,6 +586,7 @@ pub fn request_source_at(
 ///
 /// 为什么字段是「值」而不是引用：`RecordContext` 会被移进响应流，
 /// 而响应流是 `'static`（它要活得比 handler 的栈帧久）。
+#[derive(Clone)]
 pub struct RecordContext {
     /// 统计存储句柄（`Arc` 克隆，与 ServerState 里那份是同一实例）
     pub stats: Arc<RequestStats>,
@@ -728,6 +729,8 @@ pub(super) fn running_progress(
 }
 
 pub use super::record_persist::record_entry;
+#[cfg(test)]
+pub(crate) use super::record_persist::flush_record_queue;
 pub(super) use super::record_persist::{stored_attempt_details, stored_privacy_hits, stored_sensitive_hits};
 
 /// 按字符截断（超出部分用 `…` 收尾）。
@@ -1119,7 +1122,7 @@ pub fn write_debug_files(body: &[u8], method: &str, path: &str, user_agent: &str
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
-    let privacy = config::current().privacy_settings();
+    let privacy = config::current_arc().privacy_settings();
     let safe_body: std::borrow::Cow<'_, [u8]> = if privacy.settings.enabled {
         std::borrow::Cow::Owned(crate::server::core::privacy::redact_debug_body(
             body, path, &privacy,
@@ -1149,12 +1152,12 @@ pub fn iso_timestamp() -> String {
 /// `createHash('sha256').update(rawBody).digest('hex')`
 pub fn sha256_hex(body: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(body);
-    let digest = hasher.finalize();
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = Sha256::digest(body);
     let mut out = String::with_capacity(digest.len() * 2);
     for byte in digest {
-        out.push_str(&format!("{byte:02x}"));
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
     }
     out
 }

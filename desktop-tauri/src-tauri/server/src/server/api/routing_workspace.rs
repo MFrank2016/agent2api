@@ -34,19 +34,8 @@ pub async fn get_workspace(State(state): State<ServerState>, Query(params): Quer
 
 fn workspace_response(state: &ServerState, model: Option<String>, requested_rev: Option<&str>) -> Value {
     let mut value = workspace_json(state, model);
-    let updated_at = value
-        .as_object_mut()
-        .and_then(|map| map.remove("updatedAt"))
-        .unwrap_or_else(|| json!(crate::server::logging::now_ms()));
-    // `sorting.updatedAt` 每次构造快照都会写入当前时间戳，仅在计算哈希时临时摘除。
-    let sorting_updated_at = value
-        .as_object_mut()
-        .and_then(|map| map.get_mut("sorting"))
-        .and_then(Value::as_object_mut)
-        .and_then(|sorting| sorting.remove("updatedAt"));
-    let bytes = serde_json::to_vec(&value).unwrap_or_default();
-    let digest = Sha256::digest(&bytes);
-    let snapshot_rev = format!("{digest:x}");
+    let (updated_at, sorting_updated_at) = take_workspace_timestamps(&mut value);
+    let snapshot_rev = workspace_revision(&value);
     if requested_rev.is_some_and(|rev| rev == snapshot_rev) {
         return json!({
             "unchanged": true,
@@ -70,14 +59,37 @@ fn workspace_response(state: &ServerState, model: Option<String>, requested_rev:
     value
 }
 
+/// 摘掉动态时间戳后再计算哈希；命中 `requested_rev` 时不再补回，直接走 unchanged 短路。
+fn take_workspace_timestamps(value: &mut Value) -> (Value, Option<Value>) {
+    let updated_at = value
+        .as_object_mut()
+        .and_then(|map| map.remove("updatedAt"))
+        .unwrap_or_else(|| json!(crate::server::logging::now_ms()));
+    // `sorting.updatedAt` 每次构造快照都会写入当前时间戳，仅在计算哈希时临时摘除。
+    let sorting_updated_at = value
+        .as_object_mut()
+        .and_then(|map| map.get_mut("sorting"))
+        .and_then(Value::as_object_mut)
+        .and_then(|sorting| sorting.remove("updatedAt"));
+    (updated_at, sorting_updated_at)
+}
+
+fn workspace_revision(value: &Value) -> String {
+    let mut hasher = Sha256::new();
+    serde_json::to_writer(&mut hasher, value).expect("JSON 值写入哈希不会失败");
+    format!("{:x}", hasher.finalize())
+}
+
 fn workspace_json(state: &ServerState, model: Option<String>) -> Value {
     let store = state.store();
-    let guard = store.guard();
-    let account_state = store.load(&guard);
-    let account_snapshot = store.snapshot(&store.routing_snapshot(), crate::server::core::account_store::store_view::Visibility::UserFacing);
+    let routing_snapshot = store.routing_snapshot();
+    let account_snapshot = store.snapshot(&routing_snapshot, crate::server::core::account_store::store_view::Visibility::UserFacing);
     let (profiles, base_settings) = config::routing_snapshot();
-    let legacy_global_participation = config::routing_workspace::global_accounts::legacy_snapshot(profiles.global.as_ref(), &account_state.accounts);
-    drop(guard);
+    let legacy_global_participation = config::routing_workspace::global_accounts::legacy_snapshot_public(
+        profiles.global.as_ref(),
+        &routing_snapshot.public_accounts,
+        &routing_snapshot.stored_names,
+    );
     let cooldowns = store.policy_cooldown_snapshot();
     let now = crate::server::logging::now_ms();
     let accounts: Vec<_> = routing::accounts_of(&account_snapshot)
@@ -103,7 +115,7 @@ fn workspace_json(state: &ServerState, model: Option<String>) -> Value {
         "custom": crate::server::core::custom_providers::is_custom_provider_id(id),
         "available": eligible.contains(id),
     })).collect();
-    let mut models = providers::catalog::advertised_model_ids(&state.store());
+    let mut models = providers::catalog::advertised_model_ids(store);
     models.retain(|model| profiles.group_for_id(model).is_none());
     for model in profiles.models.keys() {
         if !models.iter().any(|known| known.eq_ignore_ascii_case(model)) { models.push(model.clone()); }
@@ -817,5 +829,79 @@ mod tests {
         assert!(sel);
         assert_eq!(st, "limiter-deprioritized");
         assert!(reason.contains("限制时段"));
+    }
+
+    #[test]
+    fn workspace_rev_is_stable_when_only_updated_at_changes() {
+        let make = |updated_at: i64, sorting_updated_at: i64, revision: &str| {
+            json!({
+                "updatedAt": updated_at,
+                "sorting": { "updatedAt": sorting_updated_at, "providerOrder": ["provider-a"] },
+                "revision": revision,
+            })
+        };
+        let mut base = make(1_700_000_000_000, 1_700_000_001_000, "r1");
+        let mut refreshed = make(1_700_000_002_000, 1_700_000_003_000, "r1");
+        let mut changed = make(1_700_000_000_000, 1_700_000_001_000, "r2");
+        assert!(take_workspace_timestamps(&mut base).1.is_some());
+        take_workspace_timestamps(&mut refreshed);
+        take_workspace_timestamps(&mut changed);
+        assert_eq!(workspace_revision(&base), workspace_revision(&refreshed));
+        assert_ne!(workspace_revision(&base), workspace_revision(&changed));
+    }
+
+    #[test]
+    fn workspace_rev_matches_legacy_hash() {
+        let mut value = json!({
+            "model": null,
+            "models": ["model-a"],
+            "accounts": [{ "id": "acc-1", "provider": "provider-a" }],
+            "sorting": { "providerOrder": ["provider-a"], "updatedAt": 1_700_000_001_000i64 },
+            "revision": "r1",
+            "updatedAt": 1_700_000_002_000i64,
+            "gateway": { "host": "127.0.0.1", "port": 3065 },
+        });
+        take_workspace_timestamps(&mut value);
+        let legacy = format!("{:x}", Sha256::digest(serde_json::to_vec(&value).unwrap()));
+        assert_eq!(workspace_revision(&value), legacy);
+    }
+
+    #[test]
+    fn legacy_snapshot_public_matches_stored_snapshot() {
+        use crate::server::core::account_store::state::StoredAccount;
+
+        let profile = config::RoutingProfile {
+            provider_scope: Some(config::RoutingProviderScope::Selected),
+            providers: vec!["provider-a".to_string()],
+            ..Default::default()
+        };
+        let stored = vec![
+            StoredAccount::from_map(
+                json!({ "id": "acc-1", "provider": "provider-a", "name": "stored-name" })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+            StoredAccount::from_map(
+                json!({ "id": "acc-2", "provider": "provider-b", "name": "usr-2" })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+        ];
+        let public = vec![
+            std::sync::Arc::new(json!({ "id": "acc-1", "provider": "provider-a", "name": "display@example.com", "enabled": true })),
+            std::sync::Arc::new(json!({ "id": "acc-2", "provider": "provider-b", "name": "email@example.com", "enabled": true })),
+        ];
+        let stored_names = vec!["stored-name".to_string(), "usr-2".to_string()];
+        let expected =
+            config::routing_workspace::global_accounts::legacy_snapshot(Some(&profile), &stored);
+        let actual = config::routing_workspace::global_accounts::legacy_snapshot_public(
+            Some(&profile),
+            &public,
+            &stored_names,
+        );
+        assert!(expected.is_some());
+        assert_eq!(actual, expected);
     }
 }

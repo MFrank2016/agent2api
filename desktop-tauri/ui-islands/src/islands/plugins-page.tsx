@@ -48,6 +48,34 @@ import { clearPendingPluginProvider, peekPendingPluginProvider, subscribePluginP
 import '../styles/plugins-page.css'
 
 const VIEW_MODE_KEY = 'agent2api-plugins-view-mode'
+const CHECK_POLL_MS = 2000
+const CHECK_POLL_TIMEOUT_MS = 75_000
+
+type CheckStatePayload = {
+  catalog?: { checking?: boolean; error?: boolean; reason?: string | null }
+  communityWasmCatalog?: { checking?: boolean }
+  customSources?: Array<{ checking?: boolean }>
+  scripts?: { catalog?: { checking?: boolean; refreshing?: boolean } }
+}
+
+function hasPendingPluginChecks(data?: CheckStatePayload | null): boolean {
+  if (!data) return false
+  return data.catalog?.checking === true
+    || data.communityWasmCatalog?.checking === true
+    || (data.customSources || []).some(source => source.checking === true)
+    || data.scripts?.catalog?.refreshing === true
+    || data.scripts?.catalog?.checking === true
+}
+
+async function pollPluginCheckCompletion(): Promise<PluginsPayload | null> {
+  const deadline = Date.now() + CHECK_POLL_TIMEOUT_MS
+  for (;;) {
+    const data = await api<PluginsPayload>('GET', '/api/plugins?scope=installed&icons=url')
+    if (!hasPendingPluginChecks(data)) return data
+    if (Date.now() >= deadline) return null
+    await new Promise<void>(resolve => { window.setTimeout(resolve, CHECK_POLL_MS) })
+  }
+}
 
 const DEFAULT_PROVIDER_FILTERS: ProviderFilterState = {
   ecosystem: 'all',
@@ -390,20 +418,36 @@ function PluginsPage(): React.ReactElement {
 
   const check = React.useCallback(async (): Promise<void> => {
     await run('check', async () => {
-      const [result] = await Promise.all([
-        api<{ updates: PluginUpdate[]; error: boolean; reason?: string }>('GET', '/api/plugins/update'),
-        api('GET', '/api/plugins/scripts/check').catch(() => undefined),
+      const [result, scriptResult] = await Promise.all([
+        api<{ updates: PluginUpdate[]; checking?: boolean; error: boolean; reason?: string | null }>('GET', '/api/plugins/update'),
+        api<{ checking?: boolean }>('GET', '/api/plugins/scripts/check').catch(() => undefined),
       ])
+      const pending = result.checking === true || scriptResult?.checking === true
+      const finalPayload = pending ? await pollPluginCheckCompletion() : null
       await forceLoad()
-      if (result.error) toast(summarizeNetworkError(result.reason, t).summary || t('检查更新失败'), 'err')
+      if (pending && !finalPayload) {
+        toast(t('检查更新超时，请稍后重试'), 'err')
+        return
+      }
+      const error = finalPayload ? finalPayload.catalog?.error === true : result.error
+      const reason = finalPayload ? finalPayload.catalog?.reason : result.reason
+      if (error) toast(summarizeNetworkError(reason, t).summary || t('检查更新失败'), 'err')
     })
   }, [run, forceLoad])
 
   const refreshStore = React.useCallback(async (): Promise<void> => {
     await run('refresh', async () => {
       const result = await api<ReleaseState>('GET', '/api/plugins/release')
+      const pending = result.checking === true
+      const finalPayload = pending ? await pollPluginCheckCompletion() : null
       await forceLoad()
-      if (result.error) toast(summarizeNetworkError(result.reason, t).summary || t('检查更新失败'), 'err')
+      if (pending && !finalPayload) {
+        toast(t('检查更新超时，请稍后重试'), 'err')
+        return
+      }
+      const error = finalPayload ? finalPayload.catalog?.error === true : result.error
+      const reason = finalPayload ? finalPayload.catalog?.reason : result.reason
+      if (error) toast(summarizeNetworkError(reason, t).summary || t('检查更新失败'), 'err')
     })
   }, [run, forceLoad])
 
@@ -617,7 +661,7 @@ function PluginsPage(): React.ReactElement {
   )
 
   const pollBusy = active || scripts?.operation.active === true || catalog?.checking === true
-    || scripts?.catalog?.refreshing === true || fileInstall.running || batch.running || Boolean(busy) || scriptBusy
+    || hasPendingPluginChecks(payload) || fileInstall.running || batch.running || Boolean(busy) || scriptBusy
   React.useEffect(() => {
     let activeTimer = true
     let timer = 0

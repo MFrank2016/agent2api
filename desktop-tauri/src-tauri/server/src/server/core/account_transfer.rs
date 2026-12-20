@@ -150,19 +150,33 @@ fn to_export_record(record: &StoredAccount) -> Value {
 /// 两把锁绝不嵌套（与导入端「先并定义、后进账号锁」同一纪律）。
 /// 定义不含任何凭证 —— apiKey 是账号的属性，已随账号记录导出。
 pub fn export_accounts(store: &AccountStore) -> Value {
-    let (accounts, providers) = store.with_lock(|guard| {
-        let state = store.load_locked(guard);
-        let mut providers = std::collections::HashSet::new();
-        let accounts = state
-            .accounts
-            .iter()
-            .map(|record| {
-                providers.insert(record.provider());
-                to_export_record(record)
-            })
-            .collect::<Vec<_>>();
-        (accounts, providers)
-    });
+    // 锁内只复制原始密文行；解密、字段清洗与配置/身份映射全部在锁外完成。
+    let raw_rows = store.with_lock(|guard| store.raw_account_data_locked(guard));
+    let mut failed = 0usize;
+    let records: Vec<StoredAccount> = raw_rows
+        .into_iter()
+        .filter_map(|text| match crate::server::core::account_store::sql::decode_data(&text) {
+            Ok(record) => Some(record),
+            Err(_) => {
+                failed += 1;
+                None
+            }
+        })
+        .collect();
+    if failed > 0 {
+        crate::server::core::account_store::sql::warn_load_failure(
+            "读取全部账号",
+            &format!("{failed} 条账号记录解密或解析失败，已跳过；原始数据未修改"),
+        );
+    }
+    let mut providers = std::collections::HashSet::new();
+    let accounts = records
+        .iter()
+        .map(|record| {
+            providers.insert(record.provider());
+            to_export_record(record)
+        })
+        .collect::<Vec<_>>();
     let mut payload = json!({
         "version": EXPORT_VERSION,
         "exportedAt": crate::server::logging::now_ms(),
@@ -582,4 +596,53 @@ fn import_one_item(
     // id 记入占用集合：同批后续记录不会分到同一个 id
     taken_ids.push(new_id.clone());
     Ok(ImportOutcome::Added(new_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::core::account_store::AccountStore;
+    use crate::server::db::test_temp::TempDb;
+
+    #[test]
+    fn export_accounts_roundtrip_preserves_importable_records() {
+        let (db, _guard) = TempDb::open("account-transfer-roundtrip");
+        let store = AccountStore::with_db(Some(db));
+        store
+            .add_account(
+                &json!({
+                    "auth": { "accessToken": "at-export-1" },
+                    "account": { "uid": "uid-export-1" },
+                    "name": "导出测试账号",
+                }),
+                None,
+                None,
+            )
+            .expect("添加账号应成功");
+        let exported = export_accounts(&store);
+        assert_eq!(exported["version"], json!(EXPORT_VERSION));
+        let accounts = exported["accounts"].as_array().expect("accounts 应为数组");
+        assert_eq!(accounts.len(), 1);
+        let first = &accounts[0];
+        assert_eq!(first["provider"], json!("workbuddy"));
+        assert_eq!(first["accessToken"], json!("at-export-1"));
+        assert!(first.get("rateLimits").is_none(), "rateLimits 不应导出");
+
+        let (target_db, _target_guard) = TempDb::open("account-transfer-roundtrip-import");
+        let target = AccountStore::with_db(Some(target_db));
+        let mut import_payload = exported.clone();
+        // 测试进程未初始化全局配置库：去掉自定义提供商空定义段，只验证账号记录可回流。
+        if let Some(object) = import_payload.as_object_mut() {
+            object.remove("customProviders");
+        }
+        let result = import_accounts(&target, &import_payload).expect("导出内容应可重新导入");
+        assert_eq!(result["added"], json!(1));
+        let again = export_accounts(&target);
+        let rows = again["accounts"].as_array().expect("accounts 应为数组");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["provider"], first["provider"]);
+        assert_eq!(rows[0]["accessToken"], first["accessToken"]);
+        assert_eq!(rows[0]["refreshToken"], first["refreshToken"]);
+        assert_eq!(rows[0]["uid"], first["uid"]);
+    }
 }

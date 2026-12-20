@@ -134,7 +134,7 @@ pub use store::{
     storage_dirs, update_raw_field, with_raw, StorageDirs,
 };
 pub(crate) use store::{
-    custom_providers_snapshot, model_rules_snapshot, shared_db, try_reload_from_db,
+    current_arc, custom_providers_snapshot, model_rules_snapshot, shared_db, try_reload_from_db,
     update_raw_field_with, update_raw_fields,
 };
 use store::{db, synced_fingerprint, update, update_single_key, write_snapshot_or_recover, CONFIG, CONFIG_UPDATE_LOCK};

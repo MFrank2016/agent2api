@@ -26,8 +26,12 @@ use crate::server::logging;
 use crate::server::ServerState;
 
 /// GET /api/reasoning-collapse —— 当前开关状态
+pub(super) fn snapshot() -> Value {
+    reasoning_collapse_json()
+}
+
 pub async fn get_reasoning_collapse(State(_state): State<ServerState>) -> Response {
-    ok_json(reasoning_collapse_json())
+    ok_json(snapshot())
 }
 
 /// PUT /api/reasoning-collapse —— body `{thirdPartyReasoningCollapse: true|false}`

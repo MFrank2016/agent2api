@@ -168,12 +168,8 @@ impl RequestRouting {
                     .with_code("model_not_found"));
                 }
                 let snapshot = store.routing_snapshot();
-                let accounts: Vec<_> = snapshot
-                    .accounts
-                    .iter()
-                    .map(|account| account.as_ref().clone())
-                    .collect();
-                routing.group_projection = routing_groups::project_with_vision(
+                let accounts: Vec<&Value> = snapshot.accounts.iter().map(AsRef::as_ref).collect();
+                routing.group_projection = routing_groups::project_with_vision_refs(
                     &group,
                     &accounts,
                     &RequestNeeds::from_body(body),
@@ -247,18 +243,23 @@ impl RequestRouting {
             })
             .collect();
         if self.group.is_some() {
+            let mut by_key: HashMap<(Option<&str>, &str), &Value> =
+                HashMap::with_capacity(accounts.len());
+            for account in &accounts {
+                by_key
+                    .entry((routing::account_id(account), routing::provider_of(account)))
+                    .or_insert(account);
+            }
             return self
                 .group_projection
                 .accounts
                 .iter()
                 .filter_map(|candidate| {
-                    let mut current = accounts
-                        .iter()
-                        .find(|account| {
-                            routing::account_id(account) == routing::account_id(candidate)
-                                && routing::provider_of(account) == routing::provider_of(candidate)
-                        })?
-                        .clone();
+                    let mut current = (*by_key.get(&(
+                        routing::account_id(candidate),
+                        routing::provider_of(candidate),
+                    ))?)
+                    .clone();
                     for key in [
                         "routingCandidateId",
                         "routingMemberId",
@@ -323,12 +324,9 @@ impl RequestRouting {
         if let Some(group) = &self.group {
             if let Some(needs) = needs {
                 let snapshot = store.routing_snapshot();
-                let accounts: Vec<_> = snapshot
-                    .accounts
-                    .iter()
-                    .map(|account| account.as_ref().clone())
-                    .collect();
-                next.group_projection = routing_groups::project(group, &accounts, needs, scope);
+                let accounts: Vec<&Value> = snapshot.accounts.iter().map(AsRef::as_ref).collect();
+                next.group_projection =
+                    routing_groups::project_refs(group, &accounts, needs, scope);
             }
             next.group_projection.accounts.retain(|account| {
                 routing::provider_of(account) == provider
@@ -413,5 +411,97 @@ impl RequestRouting {
                     "accountCount": account_count,
                 })
             }).collect::<Vec<_>>()) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn routing_for_test() -> RequestRouting {
+        RequestRouting {
+            settings: config::RoutingSettings::default(),
+            profile: None,
+            scope: String::new(),
+            captured_at: 0,
+            group: None,
+            group_projection: GroupProjection::default(),
+            positions: HashMap::new(),
+            account_id: None,
+            allowed_accounts: None,
+            require_account: false,
+            strict_vision: false,
+            vision_model: None,
+            api_key_id: None,
+            api_key_name: None,
+        }
+    }
+
+    #[test]
+    fn routing_candidate_order_matches_legacy() {
+        let mut routing = routing_for_test();
+        routing.positions = HashMap::from([
+            ("a1".to_string(), 1),
+            ("a2".to_string(), 0),
+            ("a3".to_string(), 2),
+        ]);
+        let accounts = vec![
+            json!({ "id": "a3", "provider": "p", "enabled": true }),
+            json!({ "id": "a1", "provider": "p", "enabled": true }),
+            json!({ "id": "a2", "provider": "p", "enabled": true }),
+            json!({ "id": "zz", "provider": "p", "enabled": true }),
+        ];
+        let ordered = routing.accounts(accounts);
+        let ids: Vec<_> = ordered
+            .iter()
+            .map(|account| routing::account_id(account).unwrap())
+            .collect();
+        assert_eq!(ids, vec!["a2", "a1", "a3"]);
+        let priorities: Vec<_> = ordered
+            .iter()
+            .map(|account| account["routingPriority"].as_u64().unwrap())
+            .collect();
+        assert_eq!(priorities, vec![0, 1, 2]);
+
+        routing.group = Some(config::RoutingGroup {
+            id: "g1".into(),
+            name: "组".into(),
+            model: "group-model".into(),
+            description: String::new(),
+            owned_by: None,
+            matchers: vec![],
+            strategy: "order".into(),
+            sticky: "auto".into(),
+            priority: None,
+            members: vec![],
+        });
+        routing.group_projection = GroupProjection {
+            accounts: vec![
+                json!({ "id": "b2", "provider": "p2", "routingCandidateId": "m\0b2", "routingMemberId": "m", "routingModel": "model-x", "routingPriority": 0 }),
+                json!({ "id": "b1", "provider": "p1", "routingCandidateId": "m\0b1", "routingMemberId": "m", "routingModel": "model-x", "routingPriority": 1 }),
+            ],
+            blocked: vec![],
+        };
+        let snapshot_accounts = vec![
+            json!({ "id": "b2", "provider": "p1", "enabled": true }),
+            json!({ "id": "b1", "provider": "p1", "enabled": true }),
+            json!({ "id": "b2", "provider": "p2", "enabled": true }),
+            json!({ "id": "b3", "provider": "p2", "enabled": true }),
+        ];
+        let candidates = routing.accounts(snapshot_accounts);
+        let ids: Vec<_> = candidates
+            .iter()
+            .map(|account| routing::account_id(account).unwrap())
+            .collect();
+        let providers: Vec<_> = candidates.iter().map(routing::provider_of).collect();
+        assert_eq!(ids, vec!["b2", "b1"]);
+        assert_eq!(providers, vec!["p2", "p1"]);
+        let priorities: Vec<_> = candidates
+            .iter()
+            .map(|account| account["routingPriority"].as_u64().unwrap())
+            .collect();
+        assert_eq!(priorities, vec![0, 1]);
+        assert_eq!(candidates[0]["routingCandidateId"], "m\0b2");
+        assert_eq!(candidates[1]["routingModel"], "model-x");
     }
 }

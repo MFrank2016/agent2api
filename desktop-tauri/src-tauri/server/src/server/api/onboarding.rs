@@ -65,6 +65,22 @@ fn provider_of_account(store: &AccountStore, account_id: &str) -> String {
     store.account_provider_of(account_id).unwrap_or_default()
 }
 
+async fn provider_of_account_blocking(state: &ServerState, account_id: &str) -> String {
+    let store = state.store().clone();
+    let account_id = account_id.to_string();
+    crate::server::core::blocking::run(move || {
+        let snapshot = store.routing_snapshot();
+        snapshot
+            .public_by_id
+            .get(&account_id)
+            .and_then(|account| account.get("provider").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_string()
+    })
+    .await
+    .unwrap_or_default()
+}
+
 /// 插件家的任务状态查询。
 ///
 /// ── 为什么抽出来 ────────────────────────────────────────────
@@ -117,7 +133,7 @@ pub fn settled_view(store: &AccountStore, account_id: &str) -> Option<Value> {
 /// `refresh`（`?refresh=1`）强制实查上游：只在用户手点「查询任务」时置位，
 /// 其余（进页面、签到后自动补领）都吃结算记忆。
 pub async fn status(state: &ServerState, account_id: &str, refresh: bool) -> Response {
-    let provider = provider_of_account(state.store(), account_id);
+    let provider = provider_of_account_blocking(state, account_id).await;
     let result = plugin_status(state, &provider, account_id, refresh).await;
     match result {
         Ok(data) => ok_json(data),
@@ -128,7 +144,7 @@ pub async fn status(state: &ServerState, account_id: &str, refresh: bool) -> Res
 /// `POST /api/accounts/{id}/onboarding/claim` —— 领取全部未完成任务。
 /// 三家执行体自身都幂等，重复调用不会重复加分。
 pub async fn claim(state: &ServerState, account_id: &str) -> Response {
-    let provider = provider_of_account(state.store(), account_id);
+    let provider = provider_of_account_blocking(state, account_id).await;
     let result = plugin_claim(state, &provider, account_id).await;
     match result {
         Ok(data) => ok_json(data),

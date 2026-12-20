@@ -335,12 +335,23 @@ pub async fn refresh_community_wasm_direct() -> Result<Value, String> {
     refresh_community_wasm_inner(true, true).await
 }
 
-async fn refresh_community_wasm_inner(manual: bool, prefer_api: bool) -> Result<Value, String> {
+pub(crate) fn claim_community(manual: bool) -> Result<Claim, String> {
     let backoff = if manual { ManualBackoff::Bypass } else { ManualBackoff::Respect };
-    let guard = match task_state::claim(COMMUNITY_KEY, CATALOG_INTERVAL_MS, manual, backoff, 0)? {
+    task_state::claim(COMMUNITY_KEY, CATALOG_INTERVAL_MS, manual, backoff, 0)
+}
+
+async fn refresh_community_wasm_inner(manual: bool, prefer_api: bool) -> Result<Value, String> {
+    let guard = match claim_community(manual)? {
         Claim::Acquired(guard) => guard,
         Claim::Deferred(_) => return Ok(community_snapshot()),
     };
+    run_community_wasm(guard, prefer_api).await
+}
+
+async fn run_community_wasm(
+    guard: task_state::RunGuard,
+    prefer_api: bool,
+) -> Result<Value, String> {
     let fetched = fetch_community_catalog(prefer_api).await;
     match fetched {
         Ok(resp) if resp.status.is_success() => {
@@ -378,16 +389,28 @@ async fn refresh_community_wasm_inner(manual: bool, prefer_api: bool) -> Result<
     }
 }
 
+fn claim_custom_source(source: &CustomPluginSource, manual: bool) -> Result<Claim, String> {
+    let key = custom_source_key(&source.id);
+    let backoff = if manual { ManualBackoff::Bypass } else { ManualBackoff::Respect };
+    task_state::claim(&key, CATALOG_INTERVAL_MS, manual, backoff, 0)
+}
+
 pub async fn refresh_custom_source(source: &CustomPluginSource, manual: bool) -> Result<Value, String> {
     if !source.enabled {
         return Ok(custom_source_snapshot(&source.id).unwrap_or(Value::Null));
     }
-    let key = custom_source_key(&source.id);
-    let backoff = if manual { ManualBackoff::Bypass } else { ManualBackoff::Respect };
-    let guard = match task_state::claim(&key, CATALOG_INTERVAL_MS, manual, backoff, 0)? {
+    let guard = match claim_custom_source(source, manual)? {
         Claim::Acquired(guard) => guard,
         Claim::Deferred(_) => return Ok(custom_source_snapshot(&source.id).unwrap_or(Value::Null)),
     };
+    run_custom_source(source, guard).await
+}
+
+async fn run_custom_source(
+    source: &CustomPluginSource,
+    guard: task_state::RunGuard,
+) -> Result<Value, String> {
+    let key = custom_source_key(&source.id);
     match net::fetch_public_json(&source.url, MAX_CATALOG_BYTES, 25_000).await {
         Ok(doc) => match parse_catalog_document(&doc, "custom_source", Some(&source.id), Some(&source.name)) {
             Ok((_enabled, mut plugins)) => {
@@ -416,6 +439,41 @@ pub async fn refresh_all(manual: bool) {
     for source in sources::list().into_iter().filter(|item| item.enabled) {
         let _ = refresh_custom_source(&source, manual).await;
     }
+}
+
+/// 后台触发社区与自定义源目录刷新：占位成功的来源各起一轮，其余复用正在跑的那轮。
+pub fn launch_refresh_all(manual: bool) {
+    if let Ok(Claim::Acquired(guard)) = claim_community(manual) {
+        crate::spawn_task(async move {
+            if let Err(error) = run_community_wasm(guard, false).await {
+                logging::verbose("[Plugin]", &format!("社区插件目录刷新失败：{error}"));
+            }
+        });
+    }
+    for source in sources::list().into_iter().filter(|item| item.enabled) {
+        if let Ok(Claim::Acquired(guard)) = claim_custom_source(&source, manual) {
+            crate::spawn_task(async move {
+                if let Err(error) = run_custom_source(&source, guard).await {
+                    logging::verbose(
+                        "[Plugin]",
+                        &format!("自定义插件源 {} 刷新失败：{error}", source.name),
+                    );
+                }
+            });
+        }
+    }
+}
+
+/// 社区或任一已启用的自定义源是否正在后台刷新。
+pub fn checking_with_states(states: &HashMap<String, task_state::TaskState>) -> bool {
+    states
+        .get(COMMUNITY_KEY)
+        .is_some_and(|state| state.running())
+        || sources::list().into_iter().filter(|source| source.enabled).any(|source| {
+            states
+                .get(&custom_source_key(&source.id))
+                .is_some_and(|state| state.running())
+        })
 }
 
 pub fn parse_github_repo(input: &str) -> Result<String, String> {

@@ -206,11 +206,15 @@ impl AccountSorting {
     }
 }
 
-pub fn sorting(accounts: &[Value], now: i64) -> AccountSorting {
-    let refs: Vec<&Value> = accounts.iter().collect();
+pub fn sorting_refs(accounts: &[&Value], now: i64) -> AccountSorting {
     let configured = config::account_sort_settings();
     let facts = usage_slot().lock().map(|facts| facts.clone()).unwrap_or_default();
-    sorting_refs_with(&refs, now, &configured, &facts, true)
+    sorting_refs_with(accounts, now, &configured, &facts, true)
+}
+
+pub fn sorting(accounts: &[Value], now: i64) -> AccountSorting {
+    let refs: Vec<&Value> = accounts.iter().collect();
+    sorting_refs(&refs, now)
 }
 
 /// 选路热路径专用轻量排序：直接消费只读引用，且仅对实际开启的排序规则计算积分过期/余额状态。

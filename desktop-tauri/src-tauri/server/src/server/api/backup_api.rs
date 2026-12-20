@@ -125,8 +125,12 @@ pub async fn import_backup(State(state): State<ServerState>, body: Bytes) -> Res
     task_response(result, "恢复")
 }
 
+pub(super) fn restore_progress_snapshot() -> Value {
+    backup::restore_progress()
+}
+
 pub async fn restore_progress() -> Response {
-    ok_json(backup::restore_progress())
+    ok_json(restore_progress_snapshot())
 }
 
 pub async fn legacy_download_backup() -> Response {

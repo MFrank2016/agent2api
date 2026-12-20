@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use axum::{body::Bytes, extract::State, response::Response};
 use serde::Deserialize;
@@ -7,7 +8,7 @@ use serde_json::{json, Value};
 use crate::server::config::vision_compat::{
     self, Fallback, Mode, ModelRef, ModelSource, OverrideMode, UnknownCapability, VisionSettings, VisionTarget,
 };
-use crate::server::core::{capability, providers::catalog, routing_groups};
+use crate::server::core::{capability, models::model_id, providers::catalog, routing_groups};
 use crate::server::errors::{self, GatewayError};
 use crate::server::http::{ok_json, parse_body};
 use crate::server::ServerState;
@@ -60,11 +61,17 @@ fn view(state: &ServerState) -> Result<Value, GatewayError> {
     let snapshot = vision_compat::current();
     let settings = snapshot.settings.as_ref().map_err(|error| GatewayError::new(error.clone()))?;
     let mut choices = routing_groups::choices(&state.store());
+    let mut manifests: HashMap<String, Arc<Vec<Value>>> = HashMap::new();
     for choice in &mut choices {
         let provider = choice["provider"].as_str().unwrap_or("");
         let model = choice["model"].as_str().unwrap_or("");
-        let images = routing_groups::catalog_model(provider, model)
-            .and_then(|item| capability::images_for_channel(provider, &item));
+        let manifest = manifests
+            .entry(provider.to_string())
+            .or_insert_with(|| routing_groups::manifest_shared(provider));
+        let images = manifest
+            .iter()
+            .find(|item| model_id(item).eq_ignore_ascii_case(model))
+            .and_then(|item| capability::images_for_channel(provider, item));
         choice["capabilities"]["supportsImages"] = json!(images);
     }
     let legacy = settings.is_legacy();

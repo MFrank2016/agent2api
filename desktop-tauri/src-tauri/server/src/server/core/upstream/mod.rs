@@ -671,7 +671,7 @@ impl UpstreamService {
         // 配置快照必须在本栈帧里活到转发结束：提示词文本是以**借用**形式随
         // `ProviderContext` 传下去的（见 `ProviderContext::prompt`），提前释放
         // 会让它悬空 —— 所以先取一份快照、再从它取两个读数值。
-        let config = crate::server::config::current();
+        let config = crate::server::config::current_arc();
         let sanitize = config.sanitize_settings();
         let privacy = config.privacy_settings();
         if images.is_some() && privacy.settings.enabled {

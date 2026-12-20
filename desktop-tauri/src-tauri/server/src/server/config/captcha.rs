@@ -241,7 +241,7 @@ pub(crate) fn save(object: &Map<String, Value>) -> Result<(), (i32, String)> {
     let changed = before != super::synced_fingerprint(&next.raw);
     *CONFIG
         .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(next);
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(std::sync::Arc::new(next));
     if changed {
         crate::server::core::cloud_sync::auto_sync::notify_change();
     }

@@ -40,6 +40,18 @@ fn unspaced_done_counts_as_terminal() {
 }
 
 #[test]
+fn sha256_hex_matches_known_vector() {
+    assert_eq!(
+        super::sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(
+        super::sha256_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+}
+
+#[test]
 fn spaced_done_still_counts() {
     assert!(seen_after(terminal::CHAT, &[LAST_CHUNK, SPACED_DONE]));
     assert!(seen_after(OLD_CHAT, &[LAST_CHUNK, SPACED_DONE]));

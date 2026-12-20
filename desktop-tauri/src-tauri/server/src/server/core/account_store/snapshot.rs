@@ -25,10 +25,12 @@ struct CachedSnapshot {
 #[derive(Clone)]
 struct CachedRow {
     public: Arc<Value>,
+    stored_name: String,
     onboarding_settled: Option<Arc<Value>>,
 }
 
 pub(crate) struct RoutingSnapshot {
+    pub stored_names: Vec<String>,
     pub accounts: Vec<Arc<Value>>,
     pub by_id: HashMap<String, Arc<Value>>,
     pub by_provider: HashMap<String, Vec<Arc<Value>>>,
@@ -42,6 +44,7 @@ pub(crate) struct RoutingSnapshot {
 impl RoutingSnapshot {
     fn from_rows(rows: &BTreeMap<i64, CachedRow>) -> Self {
         let public_accounts: Vec<_> = rows.values().map(|row| row.public.clone()).collect();
+        let stored_names: Vec<_> = rows.values().map(|row| row.stored_name.clone()).collect();
         let public_by_id = public_accounts.iter().filter_map(|account| {
             Some((account.get("id")?.as_str()?.to_string(), account.clone()))
         }).collect();
@@ -68,6 +71,7 @@ impl RoutingSnapshot {
             by_provider.entry(provider.to_string()).or_default().push(account.clone());
         }
         Self {
+            stored_names,
             accounts,
             by_id,
             by_provider,
@@ -165,9 +169,10 @@ impl AccountStore {
                 match read_rows::decode(raw) {
                     Ok((_, record)) => {
                         let public = Arc::new(self.public_account(&record));
+                        let stored_name = record.name();
                         let ledger = super::plugin_ledger::ledger_value(&record, "onboarding");
                         let onboarding_settled = ledger.is_object().then(|| Arc::new(ledger));
-                        rows.insert(rowid, CachedRow { public, onboarding_settled });
+                        rows.insert(rowid, CachedRow { public, stored_name, onboarding_settled });
                     }
                     Err(_) => failed += 1,
                 }

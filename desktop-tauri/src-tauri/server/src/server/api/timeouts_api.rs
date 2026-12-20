@@ -31,8 +31,12 @@ use crate::server::logging;
 use crate::server::ServerState;
 
 /// GET /api/timeouts
+pub(super) fn snapshot() -> Value {
+    timeouts_json(config::timeout_settings())
+}
+
 pub async fn get_timeouts(State(_state): State<ServerState>) -> Response {
-    ok_json(timeouts_json(config::timeout_settings()))
+    ok_json(snapshot())
 }
 
 /// PUT /api/timeouts —— body `{connectTimeoutSeconds?, headersTimeoutSeconds?,

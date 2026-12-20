@@ -302,15 +302,14 @@ async fn responses_endpoint_inner(
     // 模型那一半已在上面判过（分工见 forward_chat 的说明）。
     // telemetry 在这里创建（不再由 forward_chat 代建）：进行中行要在
     // 转发开始前插入，见下方 record_started。
-    let telemetry = Arc::new(RequestTelemetry::with_model_key(key_source.map(|Extension(source)| source)));
-    telemetry.note_downstream_request_id(&headers);
-    let telemetry = Arc::new(RequestTelemetry::with_id());
-    // 命中的网关 Key 身份（schema v17）：挂到 telemetry 旁路，记账点从快照里读
-    if let Some(scope) = scope.as_ref() {
-        telemetry.set_key(scope.key_id(), scope.key_name());
-    }
     let client_model = pipeline::model_field_text(&raw);
-    telemetry.capture_prompt_request(&source, &client_model);
+    let telemetry = super::request_prepare::model_entry_telemetry(
+        key_source.map(|Extension(source)| source),
+        &headers,
+        scope.as_ref(),
+        &source,
+        &client_model,
+    );
     // 「进行中」行（与 /v1/chat/completions 同一处时点：模型解析成功、
     // 转发开始前；生命周期见 `RequestStats::record_started`）
     let telemetry_id = telemetry.snapshot().id;
@@ -658,15 +657,14 @@ async fn messages_endpoint_inner(
     // 模型那一半已在上面判过（分工见 forward_chat 的说明）。
     // telemetry 在这里创建（与 responses_endpoint 同理：进行中行要在
     // 转发开始前插入）
-    let telemetry = Arc::new(RequestTelemetry::with_model_key(key_source.map(|Extension(source)| source)));
-    telemetry.note_downstream_request_id(&headers);
-    let telemetry = Arc::new(RequestTelemetry::with_id());
-    // 命中的网关 Key 身份（schema v17）：挂到 telemetry 旁路，记账点从快照里读
-    if let Some(scope) = scope.as_ref() {
-        telemetry.set_key(scope.key_id(), scope.key_name());
-    }
     let client_model = pipeline::model_field_text(&raw);
-    telemetry.capture_prompt_request(&source, &client_model);
+    let telemetry = super::request_prepare::model_entry_telemetry(
+        key_source.map(|Extension(source)| source),
+        &headers,
+        scope.as_ref(),
+        &source,
+        &client_model,
+    );
     // 流式 `message_start` 的输入锚点：上游 usage 要等流末尾那帧才到，先按
     // 请求体估算一个（口径同 `/v1/messages/count_tokens`，见 issue #437）。
     // 必须在这里算 —— `chat_body` 下面会被 move 进 `forward_chat`。

@@ -7,10 +7,12 @@
 //! `Accept-Encoding: gzip`。不压的话，远程访问（家里宽带上行 / 手机网络）光是
 //! 下载界面就要几十秒 —— 2026-11 的「打开面板一直转圈」就是这条路径。
 //!
-//! ── 为什么只挂在管理面 ──────────────────────────────────────
-//! `/v1/*` 的对话响应是 SSE 流。对流做压缩会引入缓冲、破坏逐帧下发，收益也远
-//! 不如静态资源明显。`panel_router` 不包含 `/v1/*`，所以把这个中间件挂在它上面
-//! 就天然避开了流式响应；网关面（`gateway_router`）保持原样。
+//! ── 挂在哪里 ────────────────────────────────────────────────
+//! 单端口形态（`router()`）把这一层挂在最外层，管理面与网关只读 JSON 接口
+//! （`/v1/models` 等）都能被压缩。`/v1/*` 的对话响应是 SSE 流：对流做压缩会
+//! 引入缓冲、破坏逐帧下发，所以判定里显式跳过 `text/event-stream` 与长度未知
+//! 的流式正文，保持逐帧透传。分端口形态下管理面仍由 `panel_router` 挂载，
+//! 网关端口（`gateway_router`）保持原样。
 //!
 //! ── 压缩的判定 ──────────────────────────────────────────────
 //! 只处理满足全部条件的响应：
@@ -18,7 +20,7 @@
 //!   · 状态码 200（304 / 302 / 4xx 没有可压的正文，压了反而添乱）；
 //!   · 没有现成的 `Content-Encoding`（避免二次压缩）；
 //!   · `Content-Type` 是文本类（JSON / JS / CSS / HTML / SVG / XML …）；
-//!   · 正文长度已知且落在 1 KB – 8 MB 之间 —— 太小的压了不划算，太大的
+//!   · 正文长度已知且落在 1 KB – 32 MB 之间 —— 太小的压了不划算，太大的
 //!     （备份导出、日志下载）要么不是文本，要么会把整份内容读进内存；
 //!   · 响应头没有 `Cache-Control: no-transform`。
 //!
@@ -41,8 +43,9 @@ use std::io::Write;
 
 /// 小于这个长度不压：gzip 头尾与分块开销会让收益接近零。
 const MIN_SIZE: usize = 1024;
-/// 单份正文的压缩上限。超过它的响应（备份 / 日志下载）要么已经压过，要么不是文本。
-const MAX_SIZE: usize = 8 * 1024 * 1024;
+/// 单份正文的压缩上限。导出与日志下载的 JSON 可达十余 MB，上限要能覆盖它们；
+/// 再大的响应（备份等）要么不是文本，要么不值得整份读进内存。
+const MAX_SIZE: usize = 32 * 1024 * 1024;
 
 /// 管理面的 gzip 中间件。
 pub(super) async fn gzip(request: Request<Body>, next: Next) -> Response {
@@ -250,4 +253,150 @@ fn internal_error() -> Response {
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
         .body(body)
         .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Bytes;
+    use axum::routing::get;
+    use axum::Router;
+    use tower::ServiceExt;
+
+    fn request(uri: &str) -> Request<Body> {
+        Request::builder()
+            .method(axum::http::Method::GET)
+            .uri(uri)
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    fn text_response(content_type: &str, body: Body) -> Response {
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, content_type)
+            .body(body)
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn compressible_skips_streaming_body_and_event_stream() {
+        let app = Router::new()
+            .route(
+                "/stream",
+                get(|| async {
+                    let chunks = vec![Ok::<_, std::io::Error>(Bytes::from(vec![b'a'; 4096]))];
+                    text_response(
+                        "application/json",
+                        Body::from_stream(futures::stream::iter(chunks)),
+                    )
+                }),
+            )
+            .route(
+                "/events",
+                get(|| async {
+                    let body = format!("data: {}\n\n", "x".repeat(4096));
+                    text_response("text/event-stream", Body::from(body))
+                }),
+            )
+            .layer(axum::middleware::from_fn(gzip));
+
+        for uri in ["/stream", "/events"] {
+            let response = app.clone().oneshot(request(uri)).await.unwrap();
+            assert_eq!(
+                response.headers().get(header::CONTENT_ENCODING),
+                None,
+                "{uri} 不应被压缩"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn compressible_compresses_large_json_under_upper_bound() {
+        let payload = vec![b'a'; 14 * 1024 * 1024];
+        let expected_len = payload.len();
+        let app = Router::new()
+            .route(
+                "/big",
+                get(move || {
+                    let payload = payload.clone();
+                    async move { text_response("application/json", Body::from(payload)) }
+                }),
+            )
+            .route(
+                "/too-big",
+                get(|| async {
+                    text_response("application/json", Body::from(vec![b'a'; MAX_SIZE + 1]))
+                }),
+            )
+            .layer(axum::middleware::from_fn(gzip));
+
+        let response = app.clone().oneshot(request("/big")).await.unwrap();
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_ENCODING)
+                .and_then(|value| value.to_str().ok()),
+            Some("gzip"),
+            "14 MB 文本 JSON 应被压缩"
+        );
+        let bytes = to_bytes(response.into_body(), 64 * 1024 * 1024)
+            .await
+            .unwrap();
+        let mut decoder = flate2::read::GzDecoder::new(bytes.as_ref());
+        let mut decoded = Vec::new();
+        std::io::Read::read_to_end(&mut decoder, &mut decoded).unwrap();
+        assert_eq!(decoded.len(), expected_len);
+
+        let response = app.oneshot(request("/too-big")).await.unwrap();
+        assert_eq!(
+            response.headers().get(header::CONTENT_ENCODING),
+            None,
+            "超过上限的正文应跳过压缩"
+        );
+    }
+
+    #[tokio::test]
+    async fn compressible_respects_existing_encoding_and_no_transform() {
+        let app = Router::new()
+            .route(
+                "/encoded",
+                get(|| async {
+                    let mut response = text_response("application/json", Body::from(vec![b'a'; 4096]));
+                    response
+                        .headers_mut()
+                        .insert(header::CONTENT_ENCODING, HeaderValue::from_static("br"));
+                    response
+                }),
+            )
+            .route(
+                "/no-transform",
+                get(|| async {
+                    let mut response = text_response("application/json", Body::from(vec![b'a'; 4096]));
+                    response.headers_mut().insert(
+                        header::CACHE_CONTROL,
+                        HeaderValue::from_static("no-transform"),
+                    );
+                    response
+                }),
+            )
+            .layer(axum::middleware::from_fn(gzip));
+
+        let response = app.clone().oneshot(request("/encoded")).await.unwrap();
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_ENCODING)
+                .and_then(|value| value.to_str().ok()),
+            Some("br"),
+            "已有 Content-Encoding 不应二次压缩"
+        );
+        let response = app.oneshot(request("/no-transform")).await.unwrap();
+        assert_eq!(
+            response.headers().get(header::CONTENT_ENCODING),
+            None,
+            "no-transform 不应压缩"
+        );
+    }
 }

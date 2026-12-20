@@ -15,7 +15,7 @@ use crate::server::http::{ok_json, parse_body};
 use crate::server::ServerState;
 
 fn available_models(state: &ServerState) -> Vec<Value> {
-    catalog::session_models(state.store()).into_iter()
+    catalog::session_models(state.store()).iter().cloned()
         .filter(|model| !matches!(model.get("kind").and_then(Value::as_str), Some("image") | Some("embedding") | Some("rerank") | Some("decision")))
         .collect()
 }

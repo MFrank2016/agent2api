@@ -41,7 +41,19 @@ use crate::server::ServerState;
 /// GET /api/storage —— 统一库的位置、主文件 + WAL 占用与各表条数。
 /// 两侧报文条数来自 RequestStats::stats；`debug` 保留为上游条数的兼容字段。
 /// 库不可用时 `available` 为 false，界面不把降级的 0 当作真实读数。
+pub(super) async fn snapshot(state: &ServerState) -> Value {
+    let state = state.clone();
+    crate::server::core::blocking::run(move || storage_json(&state))
+        .await
+        .unwrap_or_else(|_| Value::Null)
+}
+
 pub async fn get_storage(State(state): State<ServerState>) -> Response {
+    ok_json(snapshot(&state).await)
+}
+
+fn storage_json(state: &ServerState) -> Value {
+
     let config_dir = config::config_dir();
     // 库路径的事实来源是 `Db::file()`（打开失败时用约定路径兜底：排障时
     // 「该去哪找库」这个答案与库有没有打开无关，与 `AccountStore::file()`
@@ -75,7 +87,7 @@ pub async fn get_storage(State(state): State<ServerState>) -> Response {
     let downstream_raw = stats.get("downstreamRaw").and_then(Value::as_u64).unwrap_or(0);
     let upstream_raw = stats.get("upstreamRaw").and_then(Value::as_u64).unwrap_or(0);
 
-    ok_json(json!({
+    json!({
         "configDir": config_dir.to_string_lossy(),
         "database": {
             "file": db_file.to_string_lossy(),
@@ -92,5 +104,5 @@ pub async fn get_storage(State(state): State<ServerState>) -> Response {
             "downstreamRaw": downstream_raw,
             "upstreamRaw": upstream_raw,
         },
-    }))
+    })
 }

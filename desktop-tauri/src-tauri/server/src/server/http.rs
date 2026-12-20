@@ -88,7 +88,14 @@ pub fn router(state: ServerState) -> Router {
     // 单端口形态下 /health 由 `gateway_router` 统一登记，避免与 `panel_router`
     // 合并时触发 axum 重复路径 panic；分端口形态下两者各挂一个监听，
     // `panel_router` 自己带上 /health 供网页面板、远端桌面与手机端探活。
-    panel_router_inner(state.clone(), false).merge(gateway_router(state))
+    //
+    // gzip 挂在 merge 之后的最外层：`Router::layer` 只作用于调用时已存在的
+    // 路由，这样 `/v1/models`、`/claude-desktop/v1/models`、`/v1beta/models`
+    // 等网关只读 JSON 也会被压缩；SSE 与流式正文由中间件自身跳过
+    // （见 compression 模块头）。
+    panel_router_inner(state.clone(), false)
+        .merge(gateway_router(state))
+        .layer(middleware::from_fn(super::compression::gzip))
 }
 
 /// 管理面路由：管理界面（静态文件 fallback）+ `/api/*` + `/health`。
@@ -96,7 +103,8 @@ pub fn router(state: ServerState) -> Router {
 /// 分端口形态下它单独监听 `AGENT2API_PANEL_PORT` —— 面板端口可以不暴露
 /// 公网（防火墙 / compose 不映射），管理面就整体留在内网。
 pub fn panel_router(state: ServerState) -> Router {
-    panel_router_inner(state, true)
+    // 分端口形态下网关端口不挂 gzip，管理面自己保留这一层。
+    panel_router_inner(state, true).layer(middleware::from_fn(super::compression::gzip))
 }
 
 fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
@@ -1212,10 +1220,6 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         // 方法不匹配的兜底：Node 版没有 405 概念，一律落到 404 分支，
         // 所以这里把 405 也转成同样的 Not found 文案，保持行为一致
         .method_not_allowed_fallback(method_not_allowed)
-        // 文本响应统一 gzip：面板的 islands 产物与首屏 /api/session 都是大块文本，
-        // 不压会让远程打开面板等上几十秒（见 compression 模块头）。只挂管理面 ——
-        // 网关面的 /v1/* 是 SSE 流，不能在这里压。
-        .layer(middleware::from_fn(super::compression::gzip))
         .layer(middleware::from_fn_with_state(state.clone(), panel_drain_guard))
         // CORS 与 body 限制必须在最外层：404 与错误响应也要带 CORS 头
         .layer(middleware::from_fn(cors))

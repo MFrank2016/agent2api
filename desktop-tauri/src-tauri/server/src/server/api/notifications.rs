@@ -9,8 +9,12 @@ use crate::server::errors;
 use crate::server::http::{ok_json, parse_body};
 use crate::server::logging;
 
+pub(super) fn snapshot() -> serde_json::Value {
+    NotificationSettings::current().management_json()
+}
+
 pub async fn get_notifications() -> Response {
-    ok_json(NotificationSettings::current().management_json())
+    ok_json(snapshot())
 }
 
 pub async fn put_notifications(body: Bytes) -> Response {

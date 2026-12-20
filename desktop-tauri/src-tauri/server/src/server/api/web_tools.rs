@@ -28,8 +28,14 @@ fn view() -> Value {
     json!({ "enabled": web_tools::enabled(), "providers": providers })
 }
 
+pub(super) async fn snapshot() -> Value {
+    crate::server::core::blocking::run(view)
+        .await
+        .unwrap_or(Value::Null)
+}
+
 pub async fn get_settings(State(_state): State<ServerState>) -> Response {
-    ok_json(view())
+    ok_json(snapshot().await)
 }
 
 #[derive(Deserialize)]

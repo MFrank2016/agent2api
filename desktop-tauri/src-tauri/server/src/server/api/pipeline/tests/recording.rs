@@ -1,3 +1,4 @@
+use super::super::flush_record_queue;
 use super::{
     terminal, RecordContext, RecordingStream, TerminalFrames, LAST_CHUNK, OLD_CHAT, UNSPACED_DONE,
 };
@@ -55,6 +56,7 @@ fn stream_ending_at(
 }
 
 fn only_row(stats: &RequestStats) -> Value {
+    flush_record_queue();
     let page = stats.query_requests(&RequestQuery {
         limit: Some(5),
         ..Default::default()

@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use serde_json::{Map, Value};
 
@@ -11,7 +11,7 @@ use super::*;
 
 
 /// 进程内全局配置快照：所有模块共用，避免每个请求都读盘
-pub(super) static CONFIG: RwLock<Option<RuntimeConfig>> = RwLock::new(None);
+pub(super) static CONFIG: RwLock<Option<Arc<RuntimeConfig>>> = RwLock::new(None);
 
 /// 初始化全局配置（启动时调用一次；重复调用会重新读库，幂等）。
 ///
@@ -134,10 +134,20 @@ pub(crate) fn shared_db() -> Option<Db> {
 pub fn current() -> RuntimeConfig {
     if let Ok(guard) = CONFIG.read() {
         if let Some(config) = guard.as_ref() {
-            return config.clone();
+            return RuntimeConfig::clone(config);
         }
     }
     build(Map::new())
+}
+
+/// 读取当前生效配置的共享快照（不克隆整包）。
+pub(crate) fn current_arc() -> Arc<RuntimeConfig> {
+    if let Ok(guard) = CONFIG.read() {
+        if let Some(config) = guard.as_ref() {
+            return Arc::clone(config);
+        }
+    }
+    Arc::new(build(Map::new()))
 }
 
 pub(crate) fn model_rules_snapshot() -> std::sync::Arc<crate::server::core::model_rules::ModelRules> {

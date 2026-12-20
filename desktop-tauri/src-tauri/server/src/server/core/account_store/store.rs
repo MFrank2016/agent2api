@@ -361,6 +361,18 @@ impl AccountStore {
         self.load(guard)
     }
 
+    /// 导出专用：锁内只复制账号原始密文行（不做解密/JSON 解析），
+    /// 解密与字段清洗由调用方在锁外完成，避免长时间持锁。
+    pub(crate) fn raw_account_data_locked(&self, _guard: &MutexGuard<'_, ()>) -> Vec<String> {
+        let Some(db) = self.inner.db.as_ref() else {
+            return Vec::new();
+        };
+        db.with(|conn| super::read_rows::all(conn))
+            .and_then(Result::ok)
+            .map(|rows| rows.into_iter().map(|row| row.data).collect())
+            .unwrap_or_default()
+    }
+
     /// 供导入导出子模块复用：整份输入没有逐行来源见证，CodeArts版本保守失效。
     /// 内部可信运营改动使用save；两条路径都在实际账号写入的同一事务内处理版本。
     pub fn save_locked(

@@ -40,6 +40,10 @@
 //! 升级绝不能让已有 Key 失效）。校验放在写入侧而不是 core：core 是「存取 + 判定」，
 //! 把「哪些值算合法」集中在一处入口更好改。
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::response::Response;
@@ -51,16 +55,63 @@ use crate::server::http::{ok_json, parse_body};
 use crate::server::logging;
 use crate::server::ServerState;
 
+const USAGE_SUMMARY_CACHE_TTL: Duration = Duration::from_secs(10);
+
+#[derive(Clone)]
+struct UsageSummaryData {
+    usage: HashMap<String, crate::server::core::key_quota::KeyUsage>,
+    usage_bounds: crate::server::core::key_usage::PeriodBounds,
+    usage_snapshots: HashMap<String, crate::server::core::key_usage::KeyUsageSnapshot>,
+}
+
+fn cached_or_load<T: Clone>(
+    slot: &mut Option<(Instant, T)>,
+    now: Instant,
+    ttl: Duration,
+    load: impl FnOnce() -> T,
+) -> T {
+    if let Some((fetched_at, value)) = slot.as_ref() {
+        if now.saturating_duration_since(*fetched_at) < ttl {
+            return value.clone();
+        }
+    }
+    let value = load();
+    *slot = Some((now, value.clone()));
+    value
+}
+
+fn usage_summary_cache() -> &'static Mutex<Option<(Instant, UsageSummaryData)>> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, UsageSummaryData)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn usage_summary_data(now_ms: i64) -> UsageSummaryData {
+    let mut cache = usage_summary_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    cached_or_load(&mut cache, Instant::now(), USAGE_SUMMARY_CACHE_TTL, || {
+        let usage = crate::server::core::key_quota::usage_summary(now_ms);
+        let (usage_bounds, usage_snapshots) = crate::server::core::key_usage::snapshots_all();
+        UsageSummaryData { usage, usage_bounds, usage_snapshots }
+    })
+}
+
+pub(crate) fn invalidate_usage_summary() {
+    let mut cache = usage_summary_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    *cache = None;
+}
+
 fn list_json(state: &ServerState) -> Value {
     let now = logging::now_ms();
     // 近 7 天的用量（一次 `GROUP BY api_key_id`，走 `idx_requests_api_key_ts`）。
     // 与配额判定**分开**：那边看当前窗口，这边看 7 天滚动 —— 两个区间不同，
-    // 合并成一次查询会让任一侧的口径被另一侧牵着走。
-    let usage = crate::server::core::key_quota::usage_summary(now);
-    // 上游「用量限制」的窗口快照（日/周/月/累计）：只对配了 usageLimit 的 Key 有意义，
-    // 合并进同一个 `usage` 对象（字段不冲突：那边是 daily/weekly/monthly/total 嵌套），
-    // 手机端的 Key 卡片按它显示各周期已用 / 上限。
-    let (usage_bounds, usage_snapshots) = crate::server::core::key_usage::snapshots_all();
+    // 合并成一次查询会让任一侧的口径被另一侧牵着走。10 秒缓存，Key 写入立即失效。
+    let summary = usage_summary_data(now);
+    let usage = &summary.usage;
+    let usage_bounds = summary.usage_bounds;
+    let usage_snapshots = &summary.usage_snapshots;
     let entries = api_keys::list();
     // beta.6：模型调用必须命中一把启用、可解密且非空的 Key（含环境变量 Key）。
     let usable_key_count = entries.iter().filter(|entry| entry.is_usable()).count()
@@ -694,6 +745,7 @@ pub async fn create_key(State(state): State<ServerState>, body: Bytes) -> Respon
         Ok(entry) => {
             // 配置变了：配额缓存的「启用中的窗口种类集合」可能变，清掉重算
             crate::server::core::key_quota::invalidate();
+            invalidate_usage_summary();
             logging::log_with_level("[Config]", &format!("✅ 新增 API Key「{}」，客户端需带 Authorization: Bearer <key>", entry.name), "info");
             let mut payload = list_json(&state);
             let created = payload
@@ -817,6 +869,7 @@ pub async fn update_key(State(state): State<ServerState>, Path(id): Path<String>
         Ok(entry) => {
             // 配额上限 / 窗口可能变了：清缓存，下一个请求按新配置判定
             crate::server::core::key_quota::invalidate();
+            invalidate_usage_summary();
             logging::log_with_level(
                 "[Config]",
                 &format!("API Key「{}」已更新（{}）", entry.name, if entry.enabled { "启用" } else { "停用" }),
@@ -837,6 +890,7 @@ pub async fn delete_key(State(state): State<ServerState>, Path(id): Path<String>
         Ok(()) => {
             // 配置变了：清掉配额缓存（该 Key 的窗口种类可能不再被任何 Key 使用）
             crate::server::core::key_quota::invalidate();
+            invalidate_usage_summary();
             let _ = key_usage::clear_key(&id);
             logging::log("[Config]", "API Key 已删除；模型调用仍需携带启用的 Key");
             ok_json(list_json(&state))
@@ -849,6 +903,7 @@ pub async fn delete_key(State(state): State<ServerState>, Path(id): Path<String>
 pub async fn clone_key(State(state): State<ServerState>, Path(id): Path<String>) -> Response {
     match api_keys::clone_entry(&id) {
         Ok(entry) => {
+            invalidate_usage_summary();
             logging::log_with_level(
                 "[Config]",
                 &format!("✅ 克隆 API Key 生成「{}」", entry.name),
@@ -883,6 +938,7 @@ pub async fn reset_key_usage(State(state): State<ServerState>, Path(id): Path<St
     if let Err(message) = key_usage::clear_key(&id) {
         return errors::management_error(500, message);
     }
+    invalidate_usage_summary();
     logging::log_with_level(
         "[Config]",
         &format!("API Key「{}」用量已清零", if entry.name.is_empty() { &entry.id } else { &entry.name }),
@@ -944,6 +1000,43 @@ mod tests {
             .expect("读取响应体失败");
         let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         (status, headers, json)
+    }
+
+    #[test]
+    fn keys_usage_summary_cached_for_ten_seconds_and_invalidated_on_key_write() {
+        let now = Instant::now();
+        let mut slot: Option<(Instant, usize)> = None;
+        let calls = std::cell::Cell::new(0usize);
+        let load = || {
+            calls.set(calls.get() + 1);
+            calls.get()
+        };
+        let first = cached_or_load(&mut slot, now, USAGE_SUMMARY_CACHE_TTL, load);
+        let second = cached_or_load(
+            &mut slot,
+            now + Duration::from_secs(9),
+            USAGE_SUMMARY_CACHE_TTL,
+            load,
+        );
+        assert_eq!(first, second);
+        assert_eq!(calls.get(), 1, "10 秒内应复用缓存");
+        slot = None;
+        let after_write = cached_or_load(
+            &mut slot,
+            now + Duration::from_secs(9),
+            USAGE_SUMMARY_CACHE_TTL,
+            load,
+        );
+        assert_ne!(after_write, first, "Key 写入后应重新读取");
+        assert_eq!(calls.get(), 2);
+        let after_ttl = cached_or_load(
+            &mut slot,
+            now + Duration::from_secs(20),
+            USAGE_SUMMARY_CACHE_TTL,
+            load,
+        );
+        assert_ne!(after_ttl, after_write);
+        assert_eq!(calls.get(), 3, "超过 10 秒后应重新读取");
     }
 
     #[test]

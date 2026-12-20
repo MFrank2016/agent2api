@@ -129,6 +129,15 @@ pub fn summary_meta(store: &AccountStore) -> Value {
     snapshot
 }
 
+/// 账号排序视图（/api/accounts/sorting）：复用账号列表快照的可见性筛选与排序计算，
+/// 不再先构造整份账号列表 JSON 再取回 accounts 数组。
+pub fn sorting(store: &AccountStore) -> Value {
+    let booting = plugin_host::startup::booting();
+    let cooldowns = store.policy_cooldown_snapshot();
+    let snapshot = store.account_list_snapshot_with(false, false, false, booting, &cooldowns);
+    snapshot["sorting"].clone()
+}
+
 pub fn page(store: &AccountStore, query: &AccountListQuery, ids_only: bool) -> Value {
     let booting = plugin_host::startup::booting();
     let cooldowns = store.policy_cooldown_snapshot();

@@ -37,8 +37,12 @@ use crate::server::logging;
 use crate::server::ServerState;
 
 /// GET /api/image-compress —— 当前开关与三项参数
+pub(super) fn snapshot() -> Value {
+    state_json(config::image_compress_settings())
+}
+
 pub async fn get_image_compress(State(_state): State<ServerState>) -> Response {
-    ok_json(state_json(config::image_compress_settings()))
+    ok_json(snapshot())
 }
 
 /// PUT /api/image-compress —— body `{imageCompressEnabled?, imageCompressMaxEdge?, …}`

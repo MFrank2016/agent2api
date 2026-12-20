@@ -88,11 +88,11 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
     let icons_unchanged = expected_icons_rev.as_deref() == Some(provider_icons_rev.as_str());
     let models_sent = include_models && !index_only;
     let models = if models_sent {
-        crate::server::core::blocking::in_place(|| {
+        Some(crate::server::core::blocking::in_place(|| {
             crate::server::core::providers::catalog::session_models(state.store())
-        })
+        }))
     } else {
-        Vec::new()
+        None
     };
     let mut payload = json!({
         "health": {
@@ -147,13 +147,17 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
     // 账号页只读 lastRequestModel 字符串，不消费模型目录（1.45MB）；其它页面仍按需取完整目录。
     // 模型目录真值（对照 server.mjs 802-804 的字段形状 {id, name, isDefault, credits}）：
     // 来源是聚合目录（providers::catalog::session_models），与 GET /v1/models 同一份合并结果。
-    if models_sent {
-        payload["models"] = json!(models);
+    if let Some(models) = &models {
+        payload["models"] = json!(models.as_slice());
     }
+    // 动态时间戳不参与 rev：先摘掉再流式计算，命中 unchanged 时直接早退；
+    // 未命中再补回字段，避免整包 clone 与中间整串分配。
+    let timestamps = take_session_timestamps(&mut payload);
     let rev = session_revision(&payload, models_sent);
     if icons_unchanged && expected_rev.as_deref() == Some(rev.as_str()) {
         return ok_json(json!({ "unchanged": true, "rev": rev }));
     }
+    restore_session_timestamps(&mut payload, timestamps);
     payload["rev"] = Value::String(rev);
     if icons_unchanged {
         payload["providerIconsUnchanged"] = Value::Bool(true);
@@ -163,21 +167,48 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
     ok_json(payload)
 }
 
-fn session_revision(payload: &Value, include_models: bool) -> String {
-    let mut canonical = payload.clone();
-    if let Some(startup) = canonical.get_mut("pluginStartup").and_then(Value::as_object_mut) {
-        startup.remove("now");
-    }
-    if let Some(sorting) = canonical
+struct SessionTimestamps {
+    startup_now: Option<Value>,
+    sorting_updated_at: Option<Value>,
+}
+
+fn take_session_timestamps(payload: &mut Value) -> SessionTimestamps {
+    let startup_now = payload
+        .get_mut("pluginStartup")
+        .and_then(Value::as_object_mut)
+        .and_then(|startup| startup.remove("now"));
+    let sorting_updated_at = payload
         .get_mut("accounts")
         .and_then(|accounts| accounts.get_mut("sorting"))
         .and_then(Value::as_object_mut)
-    {
-        sorting.remove("updatedAt");
+        .and_then(|sorting| sorting.remove("updatedAt"));
+    SessionTimestamps { startup_now, sorting_updated_at }
+}
+
+fn restore_session_timestamps(payload: &mut Value, timestamps: SessionTimestamps) {
+    if let (Some(now), Some(startup)) = (
+        timestamps.startup_now,
+        payload.get_mut("pluginStartup").and_then(Value::as_object_mut),
+    ) {
+        startup.insert("now".to_string(), now);
     }
+    if let (Some(updated_at), Some(sorting)) = (
+        timestamps.sorting_updated_at,
+        payload
+            .get_mut("accounts")
+            .and_then(|accounts| accounts.get_mut("sorting"))
+            .and_then(Value::as_object_mut),
+    ) {
+        sorting.insert("updatedAt".to_string(), updated_at);
+    }
+}
+
+/// `payload` 需已摘掉 `pluginStartup.now` 与 `accounts.sorting.updatedAt`（见 `take_session_timestamps`），
+/// 按流式序列化吸收字节，输出与旧的整包 `to_string()` 路径逐字节一致。
+fn session_revision(payload: &Value, include_models: bool) -> String {
     let mut hasher = Sha256::new();
     hasher.update(if include_models { b"m1" } else { b"m0" });
-    hasher.update(canonical.to_string().as_bytes());
+    serde_json::to_writer(&mut hasher, payload).expect("JSON 值写入哈希不会失败");
     let digest = format!("{:x}", hasher.finalize());
     digest[..16].to_string()
 }
@@ -2075,6 +2106,84 @@ fn callback_preserves_forwarded_scheme_and_raw_query() {
     assert_eq!(original_callback_url(&uri, &headers).unwrap(), format!("http://login.example:8443{path}"));
     let absolute: Uri = format!("https://example.org{path}").parse().unwrap();
     assert_eq!(original_callback_url(&absolute, &headers).unwrap(), absolute.to_string());
+}
+
+#[test]
+fn session_revision_ignores_dynamic_timestamps() {
+    let make_payload = |startup_now: i64, sorting_updated_at: i64| {
+        json!({
+            "pluginStartup": {
+                "bootId": "boot-1",
+                "now": startup_now,
+                "packs": []
+            },
+            "accounts": {
+                "accounts": [{ "id": "acc-1", "provider": "provider-a" }],
+                "sorting": {
+                    "providerOrder": ["provider-a"],
+                    "accountOrder": { "provider-a": ["acc-1"] },
+                    "updatedAt": sorting_updated_at
+                }
+            }
+        })
+    };
+    let mut base = make_payload(1_700_000_000_000, 1_700_000_001_000);
+    let mut updated = make_payload(1_700_000_002_000, 1_700_000_003_000);
+    let base_timestamps = take_session_timestamps(&mut base);
+    let updated_timestamps = take_session_timestamps(&mut updated);
+    assert!(base.pointer("/pluginStartup/now").is_none());
+    assert!(base.pointer("/accounts/sorting/updatedAt").is_none());
+    assert_eq!(session_revision(&base, true), session_revision(&updated, true));
+    assert_eq!(session_revision(&base, false), session_revision(&updated, false));
+    restore_session_timestamps(&mut base, base_timestamps);
+    restore_session_timestamps(&mut updated, updated_timestamps);
+    assert_eq!(base, make_payload(1_700_000_000_000, 1_700_000_001_000));
+    assert_eq!(updated, make_payload(1_700_000_002_000, 1_700_000_003_000));
+}
+
+#[test]
+fn session_revision_matches_legacy_canonical_serialization() {
+    let payload = json!({
+        "health": { "authSource": "local", "upstreamBaseUrl": Value::Null, "upstreamConfigured": true },
+        "session": { "authenticated": true, "nickname": "测试账号", "uid": "u-1" },
+        "accounts": {
+            "accounts": [{ "id": "acc-1", "priority": 0, "provider": "provider-a" }],
+            "sorting": {
+                "accountOrder": { "provider-a": ["acc-1"] },
+                "providerOrder": ["provider-a"],
+                "updatedAt": 1_700_000_001_000i64
+            },
+            "total": 1
+        },
+        "models": [
+            { "id": "model-b", "isDefault": true, "name": "Model B", "provider": "provider-a" },
+            { "id": "model-a", "isDefault": false, "name": "模型 A", "provider": "provider-b" }
+        ],
+        "pluginStartup": { "bootId": "boot-1", "now": 1_700_000_002_000i64, "packs": [] }
+    });
+    fn legacy_revision(mut canonical: Value, include_models: bool) -> String {
+        if let Some(startup) = canonical.get_mut("pluginStartup").and_then(Value::as_object_mut) {
+            startup.remove("now");
+        }
+        if let Some(sorting) = canonical
+            .get_mut("accounts")
+            .and_then(|accounts| accounts.get_mut("sorting"))
+            .and_then(Value::as_object_mut)
+        {
+            sorting.remove("updatedAt");
+        }
+        let mut hasher = Sha256::new();
+        hasher.update(if include_models { b"m1" } else { b"m0" });
+        hasher.update(canonical.to_string().as_bytes());
+        let digest = format!("{:x}", hasher.finalize());
+        digest[..16].to_string()
+    }
+    let mut canonical = payload.clone();
+    let timestamps = take_session_timestamps(&mut canonical);
+    assert_eq!(session_revision(&canonical, true), legacy_revision(payload.clone(), true));
+    assert_eq!(session_revision(&canonical, false), legacy_revision(payload.clone(), false));
+    restore_session_timestamps(&mut canonical, timestamps);
+    assert_eq!(canonical, payload);
 }
 
 #[test]

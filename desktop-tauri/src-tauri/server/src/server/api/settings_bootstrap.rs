@@ -6,69 +6,55 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use super::{
-    backup_api, captcha, client_identification, cloud_sync, config_api, cors, debug_api,
-    image_compress, model_meta, model_pricing, notifications, panel, panel_oauth, privacy,
-    prompt_rules, queue_api, reasoning_collapse, role_compat, sanitize, stats_api, storage_api,
-    stream_keepalive, timeouts_api, usage_schedule, web_tools,
+    backup_api, captcha, client_identification, config_api, cors, debug_api, image_compress,
+    model_meta, notifications, panel, panel_oauth, privacy, prompt_rules, queue_api,
+    reasoning_collapse, role_compat, sanitize, stats_api, storage_api, stream_keepalive,
+    timeouts_api, usage_schedule, web_tools,
 };
 use crate::server::http::ok_json;
 use crate::server::ServerState;
 
-async fn read_json(resp: Response) -> Value {
-    if !resp.status().is_success() {
-        return Value::Null;
-    }
-    let Ok(bytes) = axum::body::to_bytes(resp.into_body(), 2 * 1024 * 1024).await else {
-        return Value::Null;
-    };
-    let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    if let Some(inner) = value
-        .as_object()
-        .filter(|obj| obj.get("success") == Some(&Value::Bool(true)))
-        .and_then(|obj| obj.get("data"))
-    {
-        return inner.clone();
-    }
-    value
-}
-
-async fn batch_core(state: &ServerState) -> (Value, Value, Value, Value, Value, Value, Value, Value, Value) {
+async fn batch_core(_state: &ServerState) -> (Value, Value, Value, Value, Value, Value, Value, Value, Value) {
     tokio::join!(
-        async { read_json(stats_api::get_retention(State(state.clone())).await).await },
-        async { read_json(timeouts_api::get_timeouts(State(state.clone())).await).await },
-        async { read_json(stream_keepalive::get_stream_keepalive(State(state.clone())).await).await },
-        async { read_json(queue_api::get_queue(State(state.clone())).await).await },
-        async { read_json(image_compress::get_image_compress(State(state.clone())).await).await },
+        async { stats_api::retention_snapshot() },
+        async { timeouts_api::snapshot() },
+        async { stream_keepalive::snapshot() },
+        async { queue_api::snapshot() },
+        async { image_compress::snapshot() },
         debug_api::bootstrap_snapshot(),
-        async { read_json(sanitize::get_sanitize(State(state.clone())).await).await },
-        async { read_json(privacy::get_privacy(State(state.clone())).await).await },
-        async { read_json(role_compat::get_role_compat(State(state.clone())).await).await },
+        async { sanitize::snapshot() },
+        async { privacy::snapshot() },
+        async { role_compat::snapshot() },
     )
 }
 
 async fn batch_features(state: &ServerState) -> (Value, Value, Value, Value, Value, Value, Value, Value) {
     tokio::join!(
-        async { read_json(reasoning_collapse::get_reasoning_collapse(State(state.clone())).await).await },
-        async { read_json(cors::get_cors(State(state.clone())).await).await },
-        async { read_json(storage_api::get_storage(State(state.clone())).await).await },
-        async { read_json(panel::panel_account().await).await },
-        async { read_json(model_meta::get_metadata(State(state.clone())).await).await },
-        async { read_json(model_pricing::get_model_pricing().await).await },
-        async { read_json(backup_api::restore_progress().await).await },
-        async { read_json(config_api::get_config(State(state.clone())).await).await },
+        async { reasoning_collapse::snapshot() },
+        async { cors::snapshot() },
+        storage_api::snapshot(state),
+        async { panel::panel_account_snapshot().await },
+        model_meta::snapshot(),
+        async { crate::server::core::model_pricing::settings_view() },
+        async { backup_api::restore_progress_snapshot() },
+        async { config_api::snapshot() },
     )
 }
 
 async fn batch_panels(state: &ServerState) -> (Value, Value, Value, Value, Value, Value, Value, Value) {
     tokio::join!(
-        async { read_json(web_tools::get_settings(State(state.clone())).await).await },
-        async { read_json(captcha::get_captcha(State(state.clone())).await).await },
-        async { read_json(panel_oauth::get_oauth_settings().await).await },
-        async { read_json(notifications::get_notifications().await).await },
-        async { read_json(cloud_sync::get_settings(State(state.clone())).await).await },
-        async { read_json(client_identification::get_settings().await).await },
-        async { read_json(usage_schedule::get_usage_schedule(State(state.clone())).await).await },
-        async { read_json(prompt_rules::get_settings(State(state.clone())).await).await },
+        web_tools::snapshot(),
+        async { captcha::snapshot(state) },
+        async { panel_oauth::snapshot() },
+        async { notifications::snapshot() },
+        async {
+            tokio::task::spawn_blocking(crate::server::core::cloud_sync::settings_json)
+                .await
+                .unwrap_or(Value::Null)
+        },
+        async { client_identification::snapshot() },
+        async { usage_schedule::snapshot() },
+        prompt_rules::snapshot(state),
     )
 }
 

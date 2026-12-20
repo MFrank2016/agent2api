@@ -1,34 +1,64 @@
 //! 跨模型成员投影。运行时字段只存在于候选副本，不写入账号库。
 
-use std::collections::{HashMap, HashSet};
+use super::{
+    account_store::AccountStore,
+    capability, custom_providers,
+    key_scope::{self, KeyScope},
+    model_rules,
+    models::model_id,
+    providers, routing,
+};
+use crate::server::config::{self, RoutingGroup};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use crate::server::config::{self, RoutingGroup};
-use super::{account_store::AccountStore, capability, custom_providers, key_scope::{self, KeyScope}, model_rules, models::model_id, providers, routing};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RequestNeeds {
-    #[serde(default)] pub tools: bool,
-    #[serde(default)] pub images: bool,
-    #[serde(default)] pub video: bool,
+    #[serde(default)]
+    pub tools: bool,
+    #[serde(default)]
+    pub images: bool,
+    #[serde(default)]
+    pub video: bool,
 }
 
 impl RequestNeeds {
     pub fn from_body(body: &Value) -> Self {
         let mut needs = Self {
-            tools: ["tools", "functions"].iter().any(|key| body.get(key).and_then(Value::as_array).is_some_and(|tools| !tools.is_empty())),
+            tools: ["tools", "functions"].iter().any(|key| {
+                body.get(key)
+                    .and_then(Value::as_array)
+                    .is_some_and(|tools| !tools.is_empty())
+            }),
             ..Default::default()
         };
-        for message in body.get("messages").and_then(Value::as_array).into_iter().flatten() {
-            needs.tools |= matches!(message.get("role").and_then(Value::as_str), Some("tool" | "function"))
-                || message.get("function_call").is_some()
-                || message.get("tool_calls").and_then(Value::as_array).is_some_and(|calls| !calls.is_empty());
-            for part in message.get("content").and_then(Value::as_array).into_iter().flatten() {
+        for message in body
+            .get("messages")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            needs.tools |= matches!(
+                message.get("role").and_then(Value::as_str),
+                Some("tool" | "function")
+            ) || message.get("function_call").is_some()
+                || message
+                    .get("tool_calls")
+                    .and_then(Value::as_array)
+                    .is_some_and(|calls| !calls.is_empty());
+            for part in message
+                .get("content")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
                 match part.get("type").and_then(Value::as_str) {
                     Some("image_url" | "input_image" | "image") => needs.images = true,
                     Some("video_url" | "input_video" | "video") => needs.video = true,
-                    _ => {},
+                    _ => {}
                 }
             }
         }
@@ -36,76 +66,107 @@ impl RequestNeeds {
     }
 
     pub fn reason(&self, item: &Value) -> Option<String> {
-        for (required, key, label) in [(self.tools, "supportsToolCall", "工具调用"),
-            (self.images, "supportsImages", "图片输入"), (self.video, "supportsVideo", "视频输入")] {
+        for (required, key, label) in [
+            (self.tools, "supportsToolCall", "工具调用"),
+            (self.images, "supportsImages", "图片输入"),
+            (self.video, "supportsVideo", "视频输入"),
+        ] {
             if required && item.get(key).and_then(Value::as_bool) != Some(true) {
                 return Some(if item.get(key).and_then(Value::as_bool) == Some(false) {
                     format!("该模型不支持{label}，已跳过")
-                } else { format!("该模型的{label}能力未声明，请先在模型管理中确认") });
+                } else {
+                    format!("该模型的{label}能力未声明，请先在模型管理中确认")
+                });
             }
         }
         None
     }
 }
 
-fn manifest(provider: &str) -> Vec<Value> {
+pub(crate) fn manifest_shared(provider: &str) -> Arc<Vec<Value>> {
     if let Some(owner) = custom_providers::get(provider) {
-        owner
-            .get("models")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|item| {
-                let mut enriched = custom_providers::enrich_model(&item).0;
-                let id = model_id(&enriched);
-                let effective = custom_providers::effective_protocol_of_provider(&owner, Some(&id));
-                if effective == custom_providers::PROTOCOL_IMAGES {
-                    if let Some(map) = enriched.as_object_mut() {
-                        map.insert("kind".into(), Value::String("image".into()));
+        Arc::new(
+            owner
+                .get("models")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|item| {
+                    let mut enriched = custom_providers::enrich_model(&item).0;
+                    let id = model_id(&enriched);
+                    let effective =
+                        custom_providers::effective_protocol_of_provider(&owner, Some(&id));
+                    if effective == custom_providers::PROTOCOL_IMAGES {
+                        if let Some(map) = enriched.as_object_mut() {
+                            map.insert("kind".into(), Value::String("image".into()));
+                        }
+                    } else if effective == custom_providers::PROTOCOL_EMBEDDINGS {
+                        if let Some(map) = enriched.as_object_mut() {
+                            map.insert("kind".into(), Value::String("embedding".into()));
+                        }
+                    } else if effective == custom_providers::PROTOCOL_RERANK {
+                        if let Some(map) = enriched.as_object_mut() {
+                            map.insert("kind".into(), Value::String("rerank".into()));
+                        }
+                    } else if effective == custom_providers::PROTOCOL_DECISIONS
+                        || effective == custom_providers::PROTOCOL_SYSTEMONE
+                    {
+                        if let Some(map) = enriched.as_object_mut() {
+                            map.insert("kind".into(), Value::String("decision".into()));
+                        }
                     }
-                } else if effective == custom_providers::PROTOCOL_EMBEDDINGS {
-                    if let Some(map) = enriched.as_object_mut() {
-                        map.insert("kind".into(), Value::String("embedding".into()));
-                    }
-                } else if effective == custom_providers::PROTOCOL_RERANK {
-                    if let Some(map) = enriched.as_object_mut() {
-                        map.insert("kind".into(), Value::String("rerank".into()));
-                    }
-                } else if effective == custom_providers::PROTOCOL_DECISIONS
-                    || effective == custom_providers::PROTOCOL_SYSTEMONE
-                {
-                    if let Some(map) = enriched.as_object_mut() {
-                        map.insert("kind".into(), Value::String("decision".into()));
-                    }
-                }
-                enriched
-            })
-            .collect()
-    } else { providers::catalog::manifest_for_provider(provider) }
+                    enriched
+                })
+                .collect(),
+        )
+    } else {
+        providers::catalog::manifest_for_provider_shared(provider)
+    }
 }
 
 pub fn catalog_model(provider: &str, model: &str) -> Option<Value> {
-    manifest(provider).into_iter().find(|item| model_id(item).eq_ignore_ascii_case(model))
+    manifest_shared(provider)
+        .iter()
+        .find(|item| model_id(item).eq_ignore_ascii_case(model))
+        .cloned()
 }
 
 pub fn choices(store: &AccountStore) -> Vec<Value> {
     let accounts = store.routing_snapshot();
     let rules = model_rules::shared();
-    let mut ids: Vec<_> = accounts.accounts.iter().map(|account| routing::provider_of(account).to_string()).collect();
+    let mut ids: Vec<_> = accounts
+        .accounts
+        .iter()
+        .map(|account| routing::provider_of(account).to_string())
+        .collect();
     ids.extend(providers::executable_provider_ids());
-    ids.extend(custom_providers::list().iter().filter_map(|provider| provider.get("id").and_then(Value::as_str).map(str::to_string)));
-    ids.sort(); ids.dedup();
+    ids.extend(custom_providers::list().iter().filter_map(|provider| {
+        provider
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    }));
+    ids.sort();
+    ids.dedup();
     let mut result = Vec::new();
     for provider in ids {
-        if !super::account_store::store_view::account_visible(&provider) { continue; }
+        if !super::account_store::store_view::account_visible(&provider) {
+            continue;
+        }
         let custom_owner = custom_providers::get(&provider);
-        let account_count = accounts.accounts.iter().filter(|account| routing::provider_of(account) == provider).count();
-        let models = manifest(&provider);
+        let account_count = accounts
+            .accounts
+            .iter()
+            .filter(|account| routing::provider_of(account) == provider)
+            .count();
+        let models = manifest_shared(&provider);
         let mut seen = HashSet::new();
-        for item in models {
-            let model = model_id(&item);
-            if model.is_empty() || !seen.insert(model.to_ascii_lowercase()) { continue; }
+        for item in models.iter() {
+            let model = model_id(item);
+            if model.is_empty() || !seen.insert(model.to_ascii_lowercase()) {
+                continue;
+            }
             if providers::images::model_is_image(&item)
                 || providers::embeddings::model_is_embedding(&item)
                 || providers::rerank::model_is_rerank(&item)
@@ -122,15 +183,32 @@ pub fn choices(store: &AccountStore) -> Vec<Value> {
     result
 }
 
-pub fn candidate_key(member: &str, account: &str) -> String { format!("{member}\0{account}") }
-pub fn account_key(key: &str) -> &str { key.split_once('\0').map(|(_, account)| account).unwrap_or(key) }
-pub fn member_key(key: &str) -> Option<&str> { key.split_once('\0').map(|(member, _)| member) }
-pub fn attempt_key(account: &Value) -> String {
-    account.get("routingCandidateId").and_then(Value::as_str).unwrap_or_else(|| routing::account_id(account).unwrap_or("")).to_string()
+pub fn candidate_key(member: &str, account: &str) -> String {
+    format!("{member}\0{account}")
 }
-pub fn candidate_model(account: &Value) -> Option<&str> { account.get("routingModel").and_then(Value::as_str) }
+pub fn account_key(key: &str) -> &str {
+    key.split_once('\0')
+        .map(|(_, account)| account)
+        .unwrap_or(key)
+}
+pub fn member_key(key: &str) -> Option<&str> {
+    key.split_once('\0').map(|(member, _)| member)
+}
+pub fn attempt_key(account: &Value) -> String {
+    account
+        .get("routingCandidateId")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| routing::account_id(account).unwrap_or(""))
+        .to_string()
+}
+pub fn candidate_model(account: &Value) -> Option<&str> {
+    account.get("routingModel").and_then(Value::as_str)
+}
 pub fn family_key(account: &Value) -> &str {
-    account.get("routingMemberId").and_then(Value::as_str).unwrap_or_else(|| routing::provider_of(account))
+    account
+        .get("routingMemberId")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| routing::provider_of(account))
 }
 
 #[derive(Clone, Default)]
@@ -141,14 +219,35 @@ pub struct GroupProjection {
 
 fn provider_active(provider: &str) -> bool {
     super::account_store::store_view::account_visible(provider)
-        && custom_providers::get(provider).map_or_else(|| providers::adapter::adapter_by_id(provider).is_some(), |owner| owner.get("enabled") != Some(&Value::Bool(false)))
+        && custom_providers::get(provider).map_or_else(
+            || providers::adapter::adapter_by_id(provider).is_some(),
+            |owner| owner.get("enabled") != Some(&Value::Bool(false)),
+        )
 }
 
-pub fn project(group: &RoutingGroup, accounts: &[Value], needs: &RequestNeeds, scope: Option<&KeyScope>) -> GroupProjection {
-    project_with_vision(group, accounts, needs, scope, None)
+pub fn project(
+    group: &RoutingGroup,
+    accounts: &[Value],
+    needs: &RequestNeeds,
+    scope: Option<&KeyScope>,
+) -> GroupProjection {
+    let refs: Vec<&Value> = accounts.iter().collect();
+    project_refs(group, &refs, needs, scope)
 }
 
-fn order_member_accounts(member: &config::RoutingMember, sorting: &super::account_order::AccountSorting) -> Vec<String> {
+pub fn project_refs(
+    group: &RoutingGroup,
+    accounts: &[&Value],
+    needs: &RequestNeeds,
+    scope: Option<&KeyScope>,
+) -> GroupProjection {
+    project_with_vision_refs(group, accounts, needs, scope, None)
+}
+
+fn order_member_accounts(
+    member: &config::RoutingMember,
+    sorting: &super::account_order::AccountSorting,
+) -> Vec<String> {
     let mut ordered = member.accounts.clone();
     if member.order_mode() == config::AccountOrderMode::FollowGroup {
         if let Some(group_order) = sorting.account_order.get(&member.provider) {
@@ -182,7 +281,11 @@ fn resolve_member_account_ids(
     if member.account_scope() == config::MemberAccountScope::Selected {
         return order_member_accounts(member, sorting);
     }
-    let excluded: HashSet<&str> = member.excluded_accounts.iter().map(String::as_str).collect();
+    let excluded: HashSet<&str> = member
+        .excluded_accounts
+        .iter()
+        .map(String::as_str)
+        .collect();
     let mut seen = HashSet::new();
     let mut ids = Vec::new();
     for account in accounts {
@@ -200,7 +303,13 @@ fn resolve_member_account_ids(
     let group_positions: HashMap<&str, usize> = sorting
         .account_order
         .get(&member.provider)
-        .map(|order| order.iter().enumerate().map(|(index, id)| (id.as_str(), index)).collect())
+        .map(|order| {
+            order
+                .iter()
+                .enumerate()
+                .map(|(index, id)| (id.as_str(), index))
+                .collect()
+        })
         .unwrap_or_default();
     let original: HashMap<String, usize> = ids
         .iter()
@@ -216,15 +325,24 @@ fn resolve_member_account_ids(
             .collect();
         ids.sort_by_key(|id| {
             (
-                manual_positions.get(id.as_str()).copied().unwrap_or(usize::MAX),
-                group_positions.get(id.as_str()).copied().unwrap_or(usize::MAX),
+                manual_positions
+                    .get(id.as_str())
+                    .copied()
+                    .unwrap_or(usize::MAX),
+                group_positions
+                    .get(id.as_str())
+                    .copied()
+                    .unwrap_or(usize::MAX),
                 original.get(id.as_str()).copied().unwrap_or(usize::MAX),
             )
         });
     } else {
         ids.sort_by_key(|id| {
             (
-                group_positions.get(id.as_str()).copied().unwrap_or(usize::MAX),
+                group_positions
+                    .get(id.as_str())
+                    .copied()
+                    .unwrap_or(usize::MAX),
                 original.get(id.as_str()).copied().unwrap_or(usize::MAX),
             )
         });
@@ -236,7 +354,11 @@ fn custom_model_enabled(owner: &Value, model: &str) -> bool {
     owner
         .get("models")
         .and_then(Value::as_array)
-        .and_then(|models| models.iter().find(|item| model_id(item).eq_ignore_ascii_case(model)))
+        .and_then(|models| {
+            models
+                .iter()
+                .find(|item| model_id(item).eq_ignore_ascii_case(model))
+        })
         .is_none_or(|item| item.get("enabled") != Some(&Value::Bool(false)))
 }
 
@@ -294,19 +416,60 @@ fn member_block_reason(
     requirements.reason(item)
 }
 
-pub fn project_with_vision(group: &RoutingGroup, accounts: &[Value], needs: &RequestNeeds, scope: Option<&KeyScope>,
-    vision: Option<&config::vision_compat::VisionSettings>) -> GroupProjection {
+pub fn project_with_vision(
+    group: &RoutingGroup,
+    accounts: &[Value],
+    needs: &RequestNeeds,
+    scope: Option<&KeyScope>,
+    vision: Option<&config::vision_compat::VisionSettings>,
+) -> GroupProjection {
+    let refs: Vec<&Value> = accounts.iter().collect();
+    project_with_vision_refs(group, &refs, needs, scope, vision)
+}
+
+pub fn project_with_vision_refs(
+    group: &RoutingGroup,
+    accounts: &[&Value],
+    needs: &RequestNeeds,
+    scope: Option<&KeyScope>,
+    vision: Option<&config::vision_compat::VisionSettings>,
+) -> GroupProjection {
     let mut result = GroupProjection::default();
-    let account_refs: Vec<&Value> = accounts.iter().collect();
-    let sorting = super::account_order::sorting_for_routing(&account_refs, crate::server::logging::now_ms());
-    let by_id: HashMap<_, _> = accounts.iter().filter_map(|account| routing::account_id(account).map(|id| (id, account))).collect();
+    let sorting =
+        super::account_order::sorting_for_routing(accounts, crate::server::logging::now_ms());
+    let by_id: HashMap<_, _> = accounts
+        .iter()
+        .filter_map(|account| routing::account_id(account).map(|id| (id, *account)))
+        .collect();
     let rules = model_rules::shared();
-    let provider_ids: HashSet<String> = group.members.iter().map(|member| member.provider.clone()).collect();
-    let custom_owners: HashMap<String, Option<Value>> = provider_ids.iter().map(|id| (id.clone(), custom_providers::get(id))).collect();
-    let manifests: HashMap<_, _> = provider_ids.into_iter().map(|id| { let items = manifest(&id); (id, items) }).collect();
+    let provider_ids: HashSet<String> = group
+        .members
+        .iter()
+        .map(|member| member.provider.clone())
+        .collect();
+    let custom_owners: HashMap<String, Option<Value>> = provider_ids
+        .iter()
+        .map(|id| (id.clone(), custom_providers::get(id)))
+        .collect();
+    let manifests: HashMap<_, _> = provider_ids
+        .into_iter()
+        .map(|id| {
+            let items = manifest_shared(&id);
+            (id, items)
+        })
+        .collect();
     for member in group.members.iter().filter(|member| member.included) {
-        let item = manifests.get(&member.provider).and_then(|items| items.iter().find(|item| model_id(item).eq_ignore_ascii_case(&member.model))).cloned();
-        let owner = custom_owners.get(&member.provider).and_then(|entry| entry.as_ref());
+        let item = manifests
+            .get(&member.provider)
+            .and_then(|items| {
+                items
+                    .iter()
+                    .find(|item| model_id(item).eq_ignore_ascii_case(&member.model))
+            })
+            .cloned();
+        let owner = custom_owners
+            .get(&member.provider)
+            .and_then(|entry| entry.as_ref());
         let reason = member_block_reason(
             member,
             item.as_ref(),
@@ -316,13 +479,17 @@ pub fn project_with_vision(group: &RoutingGroup, accounts: &[Value], needs: &Req
             scope,
             vision,
         );
-        let actual = item.as_ref().map(model_id).unwrap_or_else(|| member.model.clone());
+        let actual = item
+            .as_ref()
+            .map(model_id)
+            .unwrap_or_else(|| member.model.clone());
         if let Some(reason) = reason {
             result.blocked.push(json!({ "id": member.id, "memberId": member.id, "provider": member.provider,
                 "providerLabel": providers::label_of(&member.provider), "model": actual, "name": actual, "state": "unavailable", "reason": reason }));
             continue;
         }
-        let ordered_ids = resolve_member_account_ids(member, accounts, &sorting);
+        let owned: Vec<Value> = accounts.iter().map(|account| (*account).clone()).collect();
+        let ordered_ids = resolve_member_account_ids(member, &owned, &sorting);
         if ordered_ids.is_empty() {
             result.blocked.push(json!({ "id": member.id, "memberId": member.id, "provider": member.provider, "model": actual,
                 "name": actual, "state": "excluded", "reason": "该成员没有参与账号" }));
@@ -337,7 +504,10 @@ pub fn project_with_vision(group: &RoutingGroup, accounts: &[Value], needs: &Req
                     "name": name, "state": "unavailable", "reason": "网关 Key 不允许此账号" }));
                 continue;
             }
-            let Some(account) = by_id.get(id.as_str()).filter(|account| routing::provider_of(account) == member.provider) else {
+            let Some(account) = by_id
+                .get(id.as_str())
+                .filter(|account| routing::provider_of(account) == member.provider)
+            else {
                 result.blocked.push(json!({ "id": id, "memberId": member.id, "provider": member.provider, "model": actual,
                     "name": id, "state": "unavailable", "reason": "参与账号已移除或不属于此提供商" }));
                 continue;
@@ -353,26 +523,60 @@ pub fn project_with_vision(group: &RoutingGroup, accounts: &[Value], needs: &Req
     result
 }
 
-pub fn validate_members(group: &RoutingGroup, old: Option<&RoutingGroup>, accounts: &[Value]) -> Result<(), String> {
+pub fn validate_members(
+    group: &RoutingGroup,
+    old: Option<&RoutingGroup>,
+    accounts: &[Value],
+) -> Result<(), String> {
     for member in &group.members {
-        let previous = old.and_then(|group| group.members.iter().find(|item| item.id == member.id && item.provider == member.provider && item.model == member.model));
+        let previous = old.and_then(|group| {
+            group.members.iter().find(|item| {
+                item.id == member.id
+                    && item.provider == member.provider
+                    && item.model == member.model
+            })
+        });
         match catalog_model(&member.provider, &member.model) {
-            Some(item) if providers::images::model_is_image(&item) => return Err("对话路由组不能加入生图模型".into()),
-            Some(item) if providers::embeddings::model_is_embedding(&item) => return Err("对话路由组不能加入嵌入模型".into()),
-            Some(item) if providers::rerank::model_is_rerank(&item) => return Err("对话路由组不能加入重排模型".into()),
-            Some(item) if providers::decisions::model_is_decision(&item) => return Err("对话路由组不能加入决策模型".into()),
-            None if previous.is_none() => return Err(format!("提供商中找不到模型 {}，请刷新后重试", member.model)),
-            _ => {},
+            Some(item) if providers::images::model_is_image(&item) => {
+                return Err("对话路由组不能加入生图模型".into())
+            }
+            Some(item) if providers::embeddings::model_is_embedding(&item) => {
+                return Err("对话路由组不能加入嵌入模型".into())
+            }
+            Some(item) if providers::rerank::model_is_rerank(&item) => {
+                return Err("对话路由组不能加入重排模型".into())
+            }
+            Some(item) if providers::decisions::model_is_decision(&item) => {
+                return Err("对话路由组不能加入决策模型".into())
+            }
+            None if previous.is_none() => {
+                return Err(format!("提供商中找不到模型 {}，请刷新后重试", member.model))
+            }
+            _ => {}
         }
         for id in &member.accounts {
-            if let Some(account) = accounts.iter().find(|account| routing::account_id(account) == Some(id)) {
-                if routing::provider_of(account) != member.provider { return Err("参与账号不属于所选提供商".into()); }
-            } else if !previous.is_some_and(|item| item.accounts.contains(id)) { return Err("参与账号不存在，请刷新后重试".into()); }
+            if let Some(account) = accounts
+                .iter()
+                .find(|account| routing::account_id(account) == Some(id))
+            {
+                if routing::provider_of(account) != member.provider {
+                    return Err("参与账号不属于所选提供商".into());
+                }
+            } else if !previous.is_some_and(|item| item.accounts.contains(id)) {
+                return Err("参与账号不存在，请刷新后重试".into());
+            }
         }
         for id in &member.excluded_accounts {
-            if let Some(account) = accounts.iter().find(|account| routing::account_id(account) == Some(id)) {
-                if routing::provider_of(account) != member.provider { return Err("排除账号不属于所选提供商".into()); }
-            } else if !previous.is_some_and(|item| item.excluded_accounts.contains(id)) { return Err("排除账号不存在，请刷新后重试".into()); }
+            if let Some(account) = accounts
+                .iter()
+                .find(|account| routing::account_id(account) == Some(id))
+            {
+                if routing::provider_of(account) != member.provider {
+                    return Err("排除账号不属于所选提供商".into());
+                }
+            } else if !previous.is_some_and(|item| item.excluded_accounts.contains(id)) {
+                return Err("排除账号不存在，请刷新后重试".into());
+            }
         }
     }
     Ok(())
@@ -384,26 +588,52 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
     let rules = model_rules::shared();
     let mut entries = HashMap::new();
     for group in profiles.groups.values() {
-        if !key_scope::allows_routing_group(scope, &group.id, &group.model) { continue; }
-        let members: Vec<_> = group.members.iter().filter(|member| member.included && key_scope::allows_provider(scope, &member.provider)
-            && provider_active(&member.provider)
-            && model_enabled_with(&rules, custom_providers::get(&member.provider).as_ref(), &member.provider, &member.model)
-            && accounts.available_providers.contains(&member.provider) && member_has_enabled_account(member, &accounts.accounts, scope))
+        if !key_scope::allows_routing_group(scope, &group.id, &group.model) {
+            continue;
+        }
+        let members: Vec<_> = group
+            .members
+            .iter()
+            .filter(|member| {
+                member.included
+                    && key_scope::allows_provider(scope, &member.provider)
+                    && provider_active(&member.provider)
+                    && model_enabled_with(
+                        &rules,
+                        custom_providers::get(&member.provider).as_ref(),
+                        &member.provider,
+                        &member.model,
+                    )
+                    && accounts.available_providers.contains(&member.provider)
+                    && member_has_enabled_account(member, &accounts.accounts, scope)
+            })
             .filter_map(|member| catalog_model(&member.provider, &member.model))
             .filter(is_chat_model)
             .collect();
-        if members.is_empty() { continue; }
+        if members.is_empty() {
+            continue;
+        }
         let owned_by = crate::server::core::models::resolve_owned_by(
             &group.model,
             group.owned_by.as_deref(),
             "routing-group",
         );
         let mut item = json!({ "id": group.model, "name": group.name, "object": "model", "owned_by": owned_by, "kind": "chat", "routing_group": true });
-        for (key, public) in [("supportsToolCall", "supports_tool_call"), ("supportsImages", "supports_images"),
-            ("supportsVideo", "supports_video"), ("supportsReasoning", "supports_reasoning")] {
-            item[public] = members.iter().all(|item| item.get(key).and_then(Value::as_bool) == Some(true)).into();
+        for (key, public) in [
+            ("supportsToolCall", "supports_tool_call"),
+            ("supportsImages", "supports_images"),
+            ("supportsVideo", "supports_video"),
+            ("supportsReasoning", "supports_reasoning"),
+        ] {
+            item[public] = members
+                .iter()
+                .all(|item| item.get(key).and_then(Value::as_bool) == Some(true))
+                .into();
         }
-        for (key, public) in [("maxInputTokens", "max_input_tokens"), ("maxOutputTokens", "max_output_tokens")] {
+        for (key, public) in [
+            ("maxInputTokens", "max_input_tokens"),
+            ("maxOutputTokens", "max_output_tokens"),
+        ] {
             let values: Option<Vec<u64>> = members
                 .iter()
                 .map(|item| {
@@ -417,8 +647,12 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
             }
         }
         let mut modalities = vec!["text"];
-        if item["supports_images"] == true { modalities.push("image"); }
-        if item["supports_video"] == true { modalities.push("video"); }
+        if item["supports_images"] == true {
+            modalities.push("image");
+        }
+        if item["supports_video"] == true {
+            modalities.push("video");
+        }
         item["input_modalities"] = json!(modalities);
         item["created"] = 0.into();
         item["is_default"] = false.into();
@@ -432,20 +666,35 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
         } else {
             profiles.group_for_exact_model(&model)
         };
-        let Some(group) = group else { return true; };
-        let Some(entry) = entries.get(&group.id) else { return false; };
-        if !key_scope::allows_routing_group(scope, &group.id, &model) { return false; }
+        let Some(group) = group else {
+            return true;
+        };
+        let Some(entry) = entries.get(&group.id) else {
+            return false;
+        };
+        if !key_scope::allows_routing_group(scope, &group.id, &model) {
+            return false;
+        }
         *item = entry.clone();
         item["id"] = model.into();
         true
     });
     for group in profiles.groups.values() {
-        let Some(entry) = entries.get(&group.id) else { continue; };
+        let Some(entry) = entries.get(&group.id) else {
+            continue;
+        };
         let names = std::iter::once(group.model.as_str()).chain(group.exact_aliases());
         for name in names {
             if !key_scope::allows_routing_group(scope, &group.id, name)
-                || profiles.group_for_exact_model(name).is_none_or(|selected| selected.id != group.id)
-                || data.iter().any(|item| model_id(item).eq_ignore_ascii_case(name)) { continue; }
+                || profiles
+                    .group_for_exact_model(name)
+                    .is_none_or(|selected| selected.id != group.id)
+                || data
+                    .iter()
+                    .any(|item| model_id(item).eq_ignore_ascii_case(name))
+            {
+                continue;
+            }
             let mut item = entry.clone();
             item["id"] = name.into();
             data.push(item);
@@ -464,7 +713,10 @@ fn member_has_enabled_account<A: std::borrow::Borrow<Value>>(
             routing::provider_of(account) == member.provider
                 && account.get("enabled") != Some(&Value::Bool(false))
                 && routing::account_id(account).is_some_and(|id| {
-                    !member.excluded_accounts.iter().any(|excluded| excluded == id)
+                    !member
+                        .excluded_accounts
+                        .iter()
+                        .any(|excluded| excluded == id)
                         && key_scope::allows_account(scope, id)
                 })
         });
@@ -509,13 +761,19 @@ mod tests {
             excluded_accounts: Vec::new(),
             account_order_mode: None,
         };
-        assert_eq!(order_member_accounts(&follow, &sorting), vec!["a2", "a1", "missing"]);
+        assert_eq!(
+            order_member_accounts(&follow, &sorting),
+            vec!["a2", "a1", "missing"]
+        );
 
         let manual = config::RoutingMember {
             account_order_mode: Some(config::AccountOrderMode::Manual),
             ..follow
         };
-        assert_eq!(order_member_accounts(&manual, &sorting), vec!["a1", "a2", "missing"]);
+        assert_eq!(
+            order_member_accounts(&manual, &sorting),
+            vec!["a1", "a2", "missing"]
+        );
     }
 
     #[test]
@@ -539,9 +797,24 @@ mod tests {
             ]
         });
         let empty = model_rules::ModelRules::from_raw(&serde_json::Map::new());
-        assert!(model_enabled_with(&empty, Some(&custom), "custom-demo", "c-on"));
-        assert!(!model_enabled_with(&empty, Some(&custom), "custom-demo", "c-off"));
-        assert!(model_enabled_with(&empty, Some(&custom), "custom-demo", "c-legacy"));
+        assert!(model_enabled_with(
+            &empty,
+            Some(&custom),
+            "custom-demo",
+            "c-on"
+        ));
+        assert!(!model_enabled_with(
+            &empty,
+            Some(&custom),
+            "custom-demo",
+            "c-off"
+        ));
+        assert!(model_enabled_with(
+            &empty,
+            Some(&custom),
+            "custom-demo",
+            "c-legacy"
+        ));
 
         let member = config::RoutingMember {
             id: "m1".into(),
@@ -554,34 +827,55 @@ mod tests {
             account_order_mode: None,
         };
         let item = json!({ "id": "m-off" });
-        let blocked = member_block_reason(&member, Some(&item), true, false, &RequestNeeds::default(), None, None);
-        assert_eq!(blocked.as_deref(), Some("模型已在模型管理中关闭（启用/映射开关），配置保留但不参与转发"));
-        assert_eq!(member_block_reason(&member, Some(&item), true, true, &RequestNeeds::default(), None, None), None);
+        let blocked = member_block_reason(
+            &member,
+            Some(&item),
+            true,
+            false,
+            &RequestNeeds::default(),
+            None,
+            None,
+        );
         assert_eq!(
-            member_block_reason(&member, None, true, false, &RequestNeeds::default(), None, None).as_deref(),
+            blocked.as_deref(),
+            Some("模型已在模型管理中关闭（启用/映射开关），配置保留但不参与转发")
+        );
+        assert_eq!(
+            member_block_reason(
+                &member,
+                Some(&item),
+                true,
+                true,
+                &RequestNeeds::default(),
+                None,
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            member_block_reason(
+                &member,
+                None,
+                true,
+                false,
+                &RequestNeeds::default(),
+                None,
+                None
+            )
+            .as_deref(),
             Some("模型已不在提供商目录中，配置保留但不参与转发")
         );
     }
 
     #[test]
     fn key_scope_account_filter_and_routing_group_binding_work_independently() {
-        let scope_group_only = KeyScope::from_allowlists_full(
-            &[],
-            &[],
-            &["grp-1".into()],
-            &[],
-        );
+        let scope_group_only = KeyScope::from_allowlists_full(&[], &[], &["grp-1".into()], &[]);
         assert!(scope_group_only.is_restricted());
         assert!(scope_group_only.allows_routing_group("grp-1", "any-renamed-model"));
         assert!(!scope_group_only.allows_routing_group("grp-2", "other-model"));
         assert!(!scope_group_only.allows_model("gpt-4o"));
 
-        let scope_acct = KeyScope::from_allowlists_full(
-            &[],
-            &["acct-1".into()],
-            &[],
-            &[],
-        );
+        let scope_acct = KeyScope::from_allowlists_full(&[], &["acct-1".into()], &[], &[]);
         assert!(scope_acct.is_restricted());
         assert!(scope_acct.allows_account("acct-1"));
         assert!(!scope_acct.allows_account("acct-2"));
@@ -629,13 +923,21 @@ mod tests {
             json!({ "id": "a1", "provider": "demo", "enabled": false }),
             json!({ "id": "a3", "provider": "demo", "enabled": true }),
         ];
-        assert!(!member_has_enabled_account(&all_follow, &disabled_only, None));
+        assert!(!member_has_enabled_account(
+            &all_follow,
+            &disabled_only,
+            None
+        ));
         let with_new_enabled = vec![
             json!({ "id": "a1", "provider": "demo", "enabled": false }),
             json!({ "id": "a3", "provider": "demo", "enabled": true }),
             json!({ "id": "a5", "provider": "demo", "enabled": true }),
         ];
-        assert!(member_has_enabled_account(&all_follow, &with_new_enabled, None));
+        assert!(member_has_enabled_account(
+            &all_follow,
+            &with_new_enabled,
+            None
+        ));
     }
 
     #[test]
@@ -656,6 +958,111 @@ mod tests {
             account_order_mode: None,
         };
         assert_eq!(legacy.account_scope(), config::MemberAccountScope::Selected);
-        assert_eq!(resolve_member_account_ids(&legacy, &accounts, &sorting), vec!["a1"]);
+        assert_eq!(
+            resolve_member_account_ids(&legacy, &accounts, &sorting),
+            vec!["a1"]
+        );
+    }
+
+    #[test]
+    fn group_projection_borrows_snapshot_accounts() {
+        crate::test_support::isolated(
+            concat!(
+                module_path!(),
+                "::group_projection_borrows_snapshot_accounts"
+            ),
+            || {
+                crate::test_support::ensure_config();
+                let provider = "custom-proj-group";
+                let _ = config::update_raw_field(
+                    custom_providers::KEY_CUSTOM_PROVIDERS,
+                    json!([{
+                        "id": provider,
+                        "name": "ProjGroup",
+                        "protocol": "chat_completions",
+                        "baseUrl": "https://example.test/v1",
+                        "enabled": true,
+                        "createdAt": 1,
+                        "models": [
+                            { "id": "model-a", "enabled": true },
+                            { "id": "model-b", "enabled": true }
+                        ]
+                    }]),
+                );
+                let group = config::RoutingGroup {
+                    id: "g1".into(),
+                    name: "组".into(),
+                    model: "group-model".into(),
+                    description: String::new(),
+                    owned_by: None,
+                    matchers: vec![],
+                    strategy: "order".into(),
+                    sticky: "auto".into(),
+                    priority: None,
+                    members: vec![
+                        config::RoutingMember {
+                            id: "m1".into(),
+                            provider: provider.into(),
+                            model: "model-a".into(),
+                            included: true,
+                            accounts: vec!["a1".into(), "a2".into(), "gone".into()],
+                            account_scope: None,
+                            excluded_accounts: Vec::new(),
+                            account_order_mode: None,
+                        },
+                        config::RoutingMember {
+                            id: "m2".into(),
+                            provider: provider.into(),
+                            model: "missing-model".into(),
+                            included: true,
+                            accounts: vec!["a1".into()],
+                            account_scope: None,
+                            excluded_accounts: Vec::new(),
+                            account_order_mode: None,
+                        },
+                    ],
+                };
+                let accounts = vec![
+                    json!({ "id": "a2", "provider": provider, "priority": 100, "enabled": true }),
+                    json!({ "id": "a1", "provider": provider, "priority": 300, "enabled": true }),
+                    json!({ "id": "other", "provider": "other", "priority": 200, "enabled": true }),
+                ];
+                let needs = RequestNeeds::default();
+                let legacy = project_with_vision(&group, &accounts, &needs, None, None);
+                let refs: Vec<&Value> = accounts.iter().collect();
+                let borrowed = project_with_vision_refs(&group, &refs, &needs, None, None);
+
+                assert_eq!(borrowed.accounts, legacy.accounts);
+                assert_eq!(borrowed.blocked, legacy.blocked);
+                let ids: Vec<_> = borrowed
+                    .accounts
+                    .iter()
+                    .map(|account| routing::account_id(account).unwrap())
+                    .collect();
+                assert_eq!(ids, vec!["a2", "a1"]);
+                let priorities: Vec<_> = borrowed
+                    .accounts
+                    .iter()
+                    .map(|account| account["routingPriority"].as_u64().unwrap())
+                    .collect();
+                assert_eq!(priorities, vec![0, 1]);
+                let blocked: Vec<_> = borrowed
+                    .blocked
+                    .iter()
+                    .map(|entry| {
+                        (
+                            entry["id"].as_str().unwrap().to_string(),
+                            entry["reason"].as_str().unwrap().to_string(),
+                        )
+                    })
+                    .collect();
+                assert!(blocked
+                    .iter()
+                    .any(|(id, reason)| id == "gone" && reason.contains("已移除")));
+                assert!(blocked
+                    .iter()
+                    .any(|(id, reason)| id == "m2" && reason.contains("不在提供商目录")));
+            },
+        );
     }
 }

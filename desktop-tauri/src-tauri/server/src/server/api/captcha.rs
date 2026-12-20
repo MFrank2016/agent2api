@@ -10,9 +10,13 @@ use crate::server::http::{ok_json, parse_body};
 use crate::server::logging;
 use crate::server::ServerState;
 
-pub async fn get_captcha(State(state): State<ServerState>) -> Response {
+pub(super) fn snapshot(state: &ServerState) -> serde_json::Value {
     let config = config::current();
-    ok_json(CaptchaSettings::from_config(&config).management_json(&config, state.local_panel))
+    CaptchaSettings::from_config(&config).management_json(&config, state.local_panel)
+}
+
+pub async fn get_captcha(State(state): State<ServerState>) -> Response {
+    ok_json(snapshot(&state))
 }
 
 pub async fn put_captcha(State(state): State<ServerState>, body: Bytes) -> Response {

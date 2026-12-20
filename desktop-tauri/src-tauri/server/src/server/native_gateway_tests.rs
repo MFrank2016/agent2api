@@ -323,6 +323,7 @@ impl Harness {
     }
 
     fn rows(&self) -> Vec<Value> {
+        crate::server::api::pipeline::flush_record_queue();
         self.state
             .request_stats()
             .query_requests(&request_stats::RequestQuery {
@@ -362,6 +363,116 @@ fn gemini_native_and_cross_protocol_gateway_roundtrip() {
             crate::test_support::runtime().block_on(async {
                 let harness = Harness::new();
                 cases::run_gemini(&harness).await;
+            });
+        },
+    );
+}
+
+/// 三个模型入口都应把下游请求 id、Key 归属写入同一份 telemetry 的终态记录。
+#[test]
+fn model_entries_preserve_log_attribution() {
+    crate::test_support::isolated(
+        concat!(
+            module_path!(),
+            "::model_entries_preserve_log_attribution"
+        ),
+        || {
+            crate::test_support::runtime().block_on(async {
+                let h = Harness::new();
+                h.key("entry-key", &[], &[]);
+
+                let chat = Mock::new().await;
+                h.provider(
+                    "custom-entry-chat",
+                    "chat_completions",
+                    &chat,
+                    json!([{"id": "entry-chat-model", "enabled": true}]),
+                    json!([]),
+                );
+                chat.push(Reply::sse(format!(
+                    "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                    json!({"id":"chat_entry","object":"chat.completion.chunk","model":"entry-chat-model","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}),
+                    json!({"id":"chat_entry","object":"chat.completion.chunk","model":"entry-chat-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}})
+                )));
+                let (status, _, bytes) = h
+                    .call_headers(
+                        "/v1/chat/completions",
+                        "entry-key",
+                        json!({"model":"entry-chat-model","stream":false,"messages":[{"role":"user","content":"hi"}]}),
+                        &[("x-request-id", "entry-chat-req")],
+                    )
+                    .await;
+                assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+
+                let responses = Mock::new().await;
+                h.provider(
+                    "custom-entry-responses",
+                    "responses",
+                    &responses,
+                    json!([{"id": "entry-responses-model", "enabled": true}]),
+                    json!([]),
+                );
+                responses.push(Reply::json(json!({
+                    "id": "resp_entry",
+                    "object": "response",
+                    "status": "completed",
+                    "model": "entry-responses-model",
+                    "output": [],
+                    "usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4}
+                })));
+                let (status, _, bytes) = h
+                    .call_headers(
+                        "/v1/responses",
+                        "entry-key",
+                        json!({"model":"entry-responses-model","stream":false,"input":[{"role":"user","content":"hi"}]}),
+                        &[("x-request-id", "entry-responses-req")],
+                    )
+                    .await;
+                assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+
+                let messages = Mock::new().await;
+                h.provider(
+                    "custom-entry-messages",
+                    "anthropic",
+                    &messages,
+                    json!([{"id": "entry-messages-model", "enabled": true}]),
+                    json!([]),
+                );
+                messages.push(Reply::json(json!({
+                    "type": "message",
+                    "id": "msg_entry",
+                    "model": "entry-messages-model",
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "ok"}],
+                    "stop_reason": "end_turn",
+                    "stop_sequence": null,
+                    "usage": {"input_tokens": 3, "output_tokens": 1}
+                })));
+                let (status, _, bytes) = h
+                    .call_headers(
+                        "/v1/messages",
+                        "entry-key",
+                        json!({"model":"entry-messages-model","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}),
+                        &[("anthropic-version", "2023-06-01"), ("x-request-id", "entry-messages-req")],
+                    )
+                    .await;
+                assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+
+                crate::server::api::pipeline::flush_record_queue();
+                let rows = h.rows();
+                for (model, request_id) in [
+                    ("entry-chat-model", "x-request-id: entry-chat-req"),
+                    ("entry-responses-model", "x-request-id: entry-responses-req"),
+                    ("entry-messages-model", "x-request-id: entry-messages-req"),
+                ] {
+                    let row = rows
+                        .iter()
+                        .find(|row| row["model"] == model)
+                        .unwrap_or_else(|| panic!("缺少 {model} 的请求日志: {rows:?}"));
+                    assert_eq!(row["downstreamRequestId"], request_id, "{row}");
+                    assert_eq!(row["apiKeyId"], "entry-key", "{row}");
+                    assert_eq!(row["apiKeyName"], "entry-key", "{row}");
+                }
             });
         },
     );

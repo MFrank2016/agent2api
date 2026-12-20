@@ -446,16 +446,26 @@ pub async fn panel_change_password(headers: HeaderMap, body: Bytes) -> Response 
 /// `GET /api/panel/account` —— 当前管理员信息（设置页「账户」）。
 ///
 /// 只回用户名与「是否由环境变量播种」这类展示信息，**绝不回哈希**。
-pub async fn panel_account() -> Response {
+pub(super) async fn panel_account_snapshot() -> serde_json::Value {
+    crate::server::core::blocking::run(panel_account_json)
+        .await
+        .unwrap_or(serde_json::Value::Null)
+}
+
+fn panel_account_json() -> serde_json::Value {
     let Some(username) = access::admin_username() else {
-        return ok_json(serde_json::json!({ "registered": false }));
+        return serde_json::json!({ "registered": false });
     };
-    ok_json(serde_json::json!({
+    serde_json::json!({
         "registered": true,
         "username": username,
         // 环境变量只在首次播种时参与；库里有记录就完全以库为准（改密码有效）
         "loginEnabled": access::panel_auth_enabled(),
-    }))
+    })
+}
+
+pub async fn panel_account() -> Response {
+    ok_json(panel_account_snapshot().await)
 }
 
 /// `POST /api/panel/refresh` —— 用长效 refresh 轮换出新的双令牌。

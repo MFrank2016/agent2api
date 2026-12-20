@@ -127,7 +127,7 @@ pub async fn refresh_models(State(state): State<ServerState>, body: Bytes) -> Re
     // 清单在**刷新之后**取：此时各家句柄里已是新内容（见上面「为什么带清单」）
     let models = catalog::session_models(store);
     if let Some(object) = payload.as_object_mut() {
-        object.insert("models".to_string(), Value::Array(models));
+        object.insert("models".to_string(), Value::Array(models.as_ref().clone()));
     }
     ok_json(payload)
 }

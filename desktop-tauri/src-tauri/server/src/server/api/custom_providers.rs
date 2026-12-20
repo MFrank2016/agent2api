@@ -28,11 +28,15 @@
 //! 替换。两步之间没有服务端状态 —— 弹窗关掉即丢弃，重开重新拉，不存在
 //! 「拉了没保存」的悬空数据。
 
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::Response;
 use serde_json::{json, Value};
 
+use crate::server::config;
 use crate::server::core::api_keys;
 use crate::server::core::capability;
 use crate::server::core::custom_providers;
@@ -139,6 +143,57 @@ fn enrich_provider(mut provider: Value) -> Value {
     provider
 }
 
+const PROVIDERS_CACHE_TTL: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+struct ProviderEnrichmentCache {
+    config: Option<Arc<config::RuntimeConfig>>,
+    catalog_generation: u64,
+    pricing_generation: u64,
+    built_at: Option<Instant>,
+    providers: Vec<Value>,
+}
+
+impl ProviderEnrichmentCache {
+    fn get(
+        &self,
+        config: &Arc<config::RuntimeConfig>,
+        catalog_generation: u64,
+        pricing_generation: u64,
+        now: Instant,
+    ) -> Option<Vec<Value>> {
+        let fresh = self.built_at.is_some_and(|built| {
+            self.config
+                .as_ref()
+                .is_some_and(|cached| Arc::ptr_eq(cached, config))
+                && self.catalog_generation == catalog_generation
+                && self.pricing_generation == pricing_generation
+                && now.saturating_duration_since(built) < PROVIDERS_CACHE_TTL
+        });
+        fresh.then(|| self.providers.clone())
+    }
+
+    fn store(
+        &mut self,
+        config: Arc<config::RuntimeConfig>,
+        catalog_generation: u64,
+        pricing_generation: u64,
+        now: Instant,
+        providers: Vec<Value>,
+    ) {
+        self.config = Some(config);
+        self.catalog_generation = catalog_generation;
+        self.pricing_generation = pricing_generation;
+        self.built_at = Some(now);
+        self.providers = providers;
+    }
+}
+
+fn providers_cache() -> &'static Mutex<ProviderEnrichmentCache> {
+    static CACHE: OnceLock<Mutex<ProviderEnrichmentCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(ProviderEnrichmentCache::default()))
+}
+
 /// 解析请求体（空 body 视为 `{}`）；非对象形态一律 400。
 ///
 /// 与 `model_manage::body_object` 同一形状 —— 没有复用是刻意的：那个函数是
@@ -155,6 +210,15 @@ fn body_object(body: &Bytes) -> Result<serde_json::Map<String, Value>, Response>
 
 /// 列出全部自定义提供商（按 createdAt 升序，排序在存储层保证）。
 pub async fn get_custom_providers(State(_state): State<ServerState>) -> Response {
+    let snapshot = config::current_arc();
+    let catalog_generation = crate::server::core::providers::catalog::generation();
+    let pricing_generation = model_pricing::generation();
+    let now = Instant::now();
+    if let Ok(cache) = providers_cache().lock() {
+        if let Some(providers) = cache.get(&snapshot, catalog_generation, pricing_generation, now) {
+            return ok_json(json!({ "providers": providers }));
+        }
+    }
     let providers = crate::server::core::blocking::in_place(|| {
         let pricing = model_pricing::settings();
         let now_ms = logging::now_ms();
@@ -164,6 +228,17 @@ pub async fn get_custom_providers(State(_state): State<ServerState>) -> Response
         }
         providers
     });
+    let mut cache = providers_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    cache.store(
+        snapshot,
+        catalog_generation,
+        pricing_generation,
+        now,
+        providers.clone(),
+    );
+    drop(cache);
     ok_json(json!({ "providers": providers }))
 }
 
@@ -707,6 +782,32 @@ mod tests {
         assert!(
             zen.get("quirks").is_none(),
             "Zen 的伪装是顶层 clientEmulation，不应出现在 quirks 里"
+        );
+    }
+
+    #[test]
+    fn custom_provider_enrichment_cache_invalidates_on_config_change() {
+        let now = Instant::now();
+        let config_a = Arc::new(config::RuntimeConfig::default());
+        let config_b = Arc::new(config::RuntimeConfig::default());
+        let mut cache = ProviderEnrichmentCache::default();
+        assert!(cache.get(&config_a, 20, 10, now).is_none());
+        cache.store(config_a.clone(), 20, 10, now, vec![json!({"id": "custom-a"})]);
+        assert_eq!(
+            cache.get(&config_a, 20, 10, now).expect("同一配置与定价版本应命中")[0]["id"],
+            json!("custom-a")
+        );
+        assert!(cache.get(&config_b, 20, 10, now).is_none(), "配置快照变化后缓存必须失效");
+        assert!(cache.get(&config_a, 21, 10, now).is_none(), "目录版本变化后缓存必须失效");
+        assert!(cache.get(&config_a, 20, 11, now).is_none(), "定价版本变化后缓存必须失效");
+        assert!(
+            cache.get(&config_a, 20, 10, now + Duration::from_secs(31)).is_none(),
+            "超过 30 秒后缓存必须失效"
+        );
+        cache.store(config_b.clone(), 21, 11, now, vec![json!({"id": "custom-b"})]);
+        assert_eq!(
+            cache.get(&config_b, 21, 11, now).expect("新配置与定价版本应命中")[0]["id"],
+            json!("custom-b")
         );
     }
 

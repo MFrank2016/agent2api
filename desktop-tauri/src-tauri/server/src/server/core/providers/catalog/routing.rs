@@ -1,6 +1,7 @@
 //! 对外模型名到上游模型的解析。路由与发送侧共用本解析，避免选中一家后再换一套规则。
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::Value;
 
@@ -352,7 +353,28 @@ pub struct ChatRoutingIndex {
 }
 
 impl ChatRoutingIndex {
-    pub fn build() -> Self {
+    /// 结果按目录 generation 缓存：映射、自定义提供商、插件清单或 models.dev 元数据变化都会推进 generation。
+    pub fn build() -> Arc<Self> {
+        static CACHE: OnceLock<Mutex<Option<(u64, Arc<ChatRoutingIndex>)>>> = OnceLock::new();
+        let current = super::generation();
+        let cache = CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(guard) = cache.lock() {
+            if let Some((cached_generation, index)) = guard.as_ref() {
+                if *cached_generation == current {
+                    return index.clone();
+                }
+            }
+        }
+        let index = Arc::new(Self::build_uncached());
+        if super::generation() == current {
+            if let Ok(mut guard) = cache.lock() {
+                *guard = Some((current, index.clone()));
+            }
+        }
+        index
+    }
+
+    fn build_uncached() -> Self {
         let rules = model_rules::shared();
         let mut by_model: HashMap<String, Vec<String>> = HashMap::new();
 

@@ -55,6 +55,23 @@ pub async fn get_system_info(
         params.hide_username.as_deref().map(str::trim),
         Some("1") | Some("true") | Some("yes") | Some("on")
     );
+    match run_blocking(move || build_system_info(&state, hide)).await {
+        Ok(value) => ok_json(value),
+        Err(message) => crate::server::errors::management_error(500, message),
+    }
+}
+
+async fn run_blocking<T, F>(f: F) -> Result<T, String>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|error| format!("系统信息读取失败：{error}"))
+}
+
+fn build_system_info(state: &ServerState, hide: bool) -> Value {
     let show = |path: &Path| -> String {
         if hide {
             system_info::mask_path(path)
@@ -113,7 +130,7 @@ pub async fn get_system_info(
 
     let has_update_proxy = config::update_proxy().is_some();
 
-    ok_json(json!({
+    json!({
         "app": {
             // 编译期版本：桌面壳会用它自己的运行时 package_info 覆盖显示，
             // 其余形态这就是唯一真值（与 `/api/update/check` 的缺省口径一致）
@@ -205,7 +222,7 @@ pub async fn get_system_info(
             "logs": logs,
             "upgradePending": state.upgrade_pending(),
         },
-    }))
+    })
 }
 
 /// 账号是否处于限流冷却（与前端 `isRateLimited` 同一判据：任一模型的
@@ -227,4 +244,18 @@ fn env_flag(name: &str) -> bool {
     std::env::var(name)
         .map(|value| value.trim() == "1")
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn system_info_runs_db_reads_off_async_thread() {
+        let caller = std::thread::current().id();
+        let worker = run_blocking(move || std::thread::current().id())
+            .await
+            .expect("阻塞任务应完成");
+        assert_ne!(caller, worker, "系统信息读取应运行在阻塞线程池");
+    }
 }

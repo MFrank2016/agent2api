@@ -1,6 +1,8 @@
 //! Codex / OpenAI Responses 推理速度档位（Standard / Fast / Ultrafast）统一归一、
 //! 按路由副本适配与计费倍率判定。
 
+use std::borrow::Cow;
+
 use axum::http::HeaderMap;
 use serde_json::{json, Value};
 
@@ -85,12 +87,13 @@ impl ServiceTierDecision {
 }
 
 /// 按当前路由目标与账号策略构造发送副本上的 `service_tier`，绝不修改原始请求体。
-pub fn apply_to_route_body(
+/// 无需改动时借用原始请求体，避免每次转发都整包克隆。
+pub fn apply_to_route_body<'a>(
     provider_id: &str,
     account: &Value,
-    original_body: &Value,
+    original_body: &'a Value,
     client_headers: &HeaderMap,
-) -> (Value, ServiceTierDecision) {
+) -> (Cow<'a, Value>, ServiceTierDecision) {
     let client_requested = original_body
         .get("service_tier")
         .and_then(Value::as_str)
@@ -112,10 +115,20 @@ pub fn apply_to_route_body(
         normalize(&raw)
     };
 
-    let mut body = original_body.clone();
     let supports = provider_supports_service_tier(provider_id);
 
     if !supports {
+        if original_body.get("service_tier").is_none() {
+            return (
+                Cow::Borrowed(original_body),
+                ServiceTierDecision {
+                    client_requested,
+                    outbound: None,
+                    adaptation: None,
+                },
+            );
+        }
+        let mut body = original_body.clone();
         let mut adaptation = None;
         if let Some(obj) = body.as_object_mut() {
             if obj.remove("service_tier").is_some() {
@@ -123,7 +136,7 @@ pub fn apply_to_route_body(
             }
         }
         return (
-            body,
+            Cow::Owned(body),
             ServiceTierDecision {
                 client_requested,
                 outbound: None,
@@ -151,24 +164,41 @@ pub fn apply_to_route_body(
         (None, None)
     };
 
-    if let Some(obj) = body.as_object_mut() {
-        match chosen {
-            Some(tier @ ("priority" | "ultrafast")) => {
-                obj.insert("service_tier".into(), json!(tier));
-            }
-            _ => {
-                obj.remove("service_tier");
-            }
-        }
-    }
-
     let outbound = match chosen {
         Some(tier @ ("priority" | "ultrafast")) => Some(tier),
         _ => None,
     };
 
+    let current = original_body.get("service_tier");
+    let unchanged = match outbound {
+        Some(tier) => current.and_then(Value::as_str) == Some(tier),
+        None => current.is_none(),
+    };
+    if unchanged {
+        return (
+            Cow::Borrowed(original_body),
+            ServiceTierDecision {
+                client_requested,
+                outbound,
+                adaptation,
+            },
+        );
+    }
+
+    let mut body = original_body.clone();
+    if let Some(obj) = body.as_object_mut() {
+        match outbound {
+            Some(tier) => {
+                obj.insert("service_tier".into(), json!(tier));
+            }
+            None => {
+                obj.remove("service_tier");
+            }
+        }
+    }
+
     (
-        body,
+        Cow::Owned(body),
         ServiceTierDecision {
             client_requested,
             outbound,
@@ -210,5 +240,98 @@ mod tests {
         assert_eq!(decision.client_requested, Some("priority"));
         assert_eq!(decision.outbound, None);
         assert_eq!(decision.adaptation, Some("stripped_unsupported_provider"));
+    }
+
+    #[test]
+    fn service_tier_preserves_output_for_supported_unsupported_and_absent() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::service_tier_preserves_output_for_supported_unsupported_and_absent"),
+            || {
+                crate::test_support::ensure_config();
+                let _ = config::set_codex_default_service_tier("default");
+                let plain = HeaderMap::new();
+                let managed = HeaderMap::from_iter([(
+                    CLIENT_MANAGED_HEADER.parse().unwrap(),
+                    "client".parse().unwrap(),
+                )]);
+                let empty_account = json!({});
+
+                let unchanged = json!({ "model": "gpt-5.4" });
+                let (out, decision) = apply_to_route_body("openai", &empty_account, &unchanged, &plain);
+                assert!(matches!(out, Cow::Borrowed(_)), "无变更应走借用路径");
+                assert_eq!(out.as_ref(), &unchanged);
+                assert!(decision.is_empty());
+
+                let already = json!({ "model": "gpt-5.4", "service_tier": "priority" });
+                let (out, decision) = apply_to_route_body("openai", &empty_account, &already, &plain);
+                assert!(matches!(out, Cow::Borrowed(_)), "已是目标档位应走借用路径");
+                assert_eq!(out.as_ref(), &already);
+                assert_eq!(decision.client_requested, Some("priority"));
+                assert_eq!(decision.outbound, Some("priority"));
+                assert_eq!(decision.adaptation, None);
+
+                let client_fast = json!({ "model": "gpt-5.4", "service_tier": "fast" });
+                let (out, decision) = apply_to_route_body("openai", &empty_account, &client_fast, &plain);
+                assert!(matches!(out, Cow::Owned(_)));
+                assert_eq!(out["service_tier"], json!("priority"));
+                assert_eq!(client_fast["service_tier"], json!("fast"));
+                assert_eq!(decision.client_requested, Some("priority"));
+                assert_eq!(decision.outbound, Some("priority"));
+                assert_eq!(decision.adaptation, None);
+
+                let removable = json!({ "model": "gpt-5.4", "service_tier": "default" });
+                let (out, decision) = apply_to_route_body("openai", &empty_account, &removable, &plain);
+                assert!(matches!(out, Cow::Owned(_)));
+                assert!(out.get("service_tier").is_none());
+                assert_eq!(removable["service_tier"], json!("default"));
+                assert_eq!(decision.client_requested, Some("default"));
+                assert_eq!(decision.outbound, None);
+                assert_eq!(decision.adaptation, None);
+
+                let (out, decision) = apply_to_route_body("openai", &empty_account, &unchanged, &managed);
+                assert!(matches!(out, Cow::Borrowed(_)), "客户端托管且省略字段应保持原体");
+                assert_eq!(out.as_ref(), &unchanged);
+                assert!(decision.is_empty());
+
+                let overridden = json!({ "model": "gpt-5.4", "service_tier": "fast" });
+                let account = json!({ "codexServiceTier": "ultrafast" });
+                let (out, decision) = apply_to_route_body("openai", &account, &overridden, &plain);
+                assert!(matches!(out, Cow::Owned(_)));
+                assert_eq!(out["service_tier"], json!("ultrafast"));
+                assert_eq!(overridden["service_tier"], json!("fast"));
+                assert_eq!(decision.client_requested, Some("priority"));
+                assert_eq!(decision.outbound, Some("ultrafast"));
+                assert_eq!(decision.adaptation, Some("account_override"));
+
+                let _ = config::set_codex_default_service_tier("priority");
+                let (out, decision) = apply_to_route_body("openai", &empty_account, &unchanged, &plain);
+                assert!(matches!(out, Cow::Owned(_)));
+                assert_eq!(out["service_tier"], json!("priority"));
+                assert!(unchanged.get("service_tier").is_none());
+                assert_eq!(decision.client_requested, None);
+                assert_eq!(decision.outbound, Some("priority"));
+                assert_eq!(decision.adaptation, Some("gateway_default"));
+
+                let (out, decision) = apply_to_route_body("openai", &empty_account, &unchanged, &managed);
+                assert!(matches!(out, Cow::Borrowed(_)));
+                assert_eq!(out.as_ref(), &unchanged);
+                assert!(decision.is_empty());
+
+                let unsupported_clean = json!({ "model": "gpt-5.4" });
+                let (out, decision) = apply_to_route_body("chatgpt-subscription", &empty_account, &unsupported_clean, &plain);
+                assert!(matches!(out, Cow::Borrowed(_)), "不支持家且无字段应走借用路径");
+                assert_eq!(out.as_ref(), &unsupported_clean);
+                assert!(decision.is_empty());
+
+                let unsupported_tiered = json!({ "model": "gpt-5.4", "service_tier": "fast" });
+                let (out, decision) = apply_to_route_body("chatgpt-subscription", &empty_account, &unsupported_tiered, &plain);
+                assert!(matches!(out, Cow::Owned(_)));
+                assert!(out.get("service_tier").is_none());
+                assert_eq!(unsupported_tiered["service_tier"], json!("fast"));
+                assert_eq!(decision.client_requested, Some("priority"));
+                assert_eq!(decision.outbound, None);
+                assert_eq!(decision.adaptation, Some("stripped_unsupported_provider"));
+            },
+        );
     }
 }

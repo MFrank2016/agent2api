@@ -17,8 +17,12 @@ use crate::server::http::{ok_json, parse_body};
 use crate::server::logging;
 use crate::server::ServerState;
 
+pub(super) fn snapshot() -> Value {
+    state_json(true)
+}
+
 pub async fn get_stream_keepalive(State(_state): State<ServerState>) -> Response {
-    ok_json(state_json(true))
+    ok_json(snapshot())
 }
 
 pub async fn put_stream_keepalive(State(_state): State<ServerState>, body: Bytes) -> Response {

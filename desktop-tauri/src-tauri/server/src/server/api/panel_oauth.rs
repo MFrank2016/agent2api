@@ -142,8 +142,12 @@ fn html_popup_result(success: bool, title: &str, detail: &str) -> Response {
 }
 
 /// `GET /api/panel/oauth/settings`（需鉴权）
+pub(super) fn snapshot() -> serde_json::Value {
+    PanelOauthSettings::current().management_json()
+}
+
 pub async fn get_oauth_settings() -> Response {
-    ok_json(PanelOauthSettings::current().management_json())
+    ok_json(snapshot())
 }
 
 /// `PUT /api/panel/oauth/settings`（需鉴权）

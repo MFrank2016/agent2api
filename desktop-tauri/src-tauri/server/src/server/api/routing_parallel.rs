@@ -50,16 +50,33 @@ pub async fn put(State(state): State<ServerState>, body: Bytes) -> Response {
 
 fn view(state: &ServerState, snapshot: &ParallelPolicySnapshot) -> Value {
     let store = state.store();
-    let guard = store.guard();
-    let account_state = store.load(&guard);
     let account_snapshot = store.snapshot(
         &store.routing_snapshot(),
         crate::server::core::account_store::store_view::Visibility::UserFacing,
     );
     let (profiles, _base_settings) = crate::server::config::routing_snapshot();
-    drop(guard);
+    let chat_index = providers::catalog::ChatRoutingIndex::build();
+    let advertised_models = providers::catalog::advertised_model_ids(store);
+    let model_last_used = state.request_stats().model_last_used();
+    view_from_parts(
+        snapshot,
+        &account_snapshot,
+        &profiles,
+        advertised_models,
+        &chat_index,
+        model_last_used.as_ref(),
+    )
+}
 
-    let accounts = routing::accounts_of(&account_snapshot);
+fn view_from_parts(
+    snapshot: &ParallelPolicySnapshot,
+    account_snapshot: &Value,
+    profiles: &crate::server::config::RoutingProfiles,
+    advertised_models: Vec<String>,
+    chat_index: &providers::catalog::ChatRoutingIndex,
+    model_last_used: &HashMap<String, i64>,
+) -> Value {
+    let accounts = routing::accounts_of(account_snapshot);
     let now = crate::server::logging::now_ms();
     let sorting = account_order::sorting(&accounts, now);
     let baseline = account_order::ordered_accounts(&accounts, &sorting);
@@ -74,7 +91,6 @@ fn view(state: &ServerState, snapshot: &ParallelPolicySnapshot) -> Value {
         .into_iter()
         .filter(|acc| acc["enabled"] != false && acc["hasCredentials"] != false)
         .collect();
-    let chat_index = providers::catalog::ChatRoutingIndex::build();
     let mut label_cache: HashMap<String, String> = HashMap::new();
     let mut targets: Vec<Value> = Vec::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
@@ -113,7 +129,7 @@ fn view(state: &ServerState, snapshot: &ParallelPolicySnapshot) -> Value {
     }
 
     // 2. 对话模型（命中路由组的对话请求使用组级并发配置）。
-    let mut models = providers::catalog::advertised_model_ids(&state.store());
+    let mut models = advertised_models;
     for model in profiles.models.keys() {
         if !models.iter().any(|known| known.eq_ignore_ascii_case(model)) {
             models.push(model.clone());
@@ -186,14 +202,13 @@ fn view(state: &ServerState, snapshot: &ParallelPolicySnapshot) -> Value {
         }
     }
 
-    let model_last_used = state.request_stats().model_last_used();
     json!({
         "settings": snapshot.settings,
         "defaults": ParallelSettings::default(),
         "revision": parallel_policy::revision(snapshot),
         "configured": snapshot.configured,
         "targets": targets,
-        "modelLastUsed": model_last_used.as_ref(),
+        "modelLastUsed": model_last_used,
     })
 }
 
@@ -225,4 +240,34 @@ fn candidate_preview(
         "providerId": provider_id,
         "providerLabel": provider_label,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parallel_view_does_not_need_store_guard() {
+        let snapshot = ParallelPolicySnapshot::default();
+        let account_snapshot = json!({ "accounts": [] });
+        let profiles = crate::server::config::RoutingProfiles {
+            global: None,
+            models: Default::default(),
+            groups: Default::default(),
+        };
+        let chat_index = providers::catalog::ChatRoutingIndex::build();
+        let model_last_used = HashMap::new();
+        let value = view_from_parts(
+            &snapshot,
+            &account_snapshot,
+            &profiles,
+            Vec::new(),
+            &chat_index,
+            &model_last_used,
+        );
+        assert_eq!(value["targets"], json!([]));
+        assert_eq!(value["modelLastUsed"], json!({}));
+        assert_eq!(value["configured"], json!(false));
+        assert_eq!(value["revision"], json!(parallel_policy::revision(&snapshot)));
+    }
 }

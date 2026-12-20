@@ -408,16 +408,23 @@ impl ReasoningCoalescer {
         if self.overflowed {
             return out;
         }
-        self.tail.extend_from_slice(chunk);
+        // 完整行从局部 tail 借用解码（合法 UTF-8 零分配），结束后一次 drain 写回
+        let mut tail = std::mem::take(&mut self.tail);
+        tail.extend_from_slice(chunk);
         // 逐行消费：只处理到最后一个 '\n' 为止，剩下的（半行）留在 tail 里
         let mut start = 0usize;
-        while let Some(offset) = self.tail[start..].iter().position(|byte| *byte == b'\n') {
+        while let Some(offset) = tail[start..].iter().position(|byte| *byte == b'\n') {
             let end = start + offset;
-            let line = String::from_utf8_lossy(&self.tail[start..end]).to_string();
+            let bytes = &tail[start..end];
+            let line: std::borrow::Cow<'_, str> = match std::str::from_utf8(bytes) {
+                Ok(text) => std::borrow::Cow::Borrowed(text),
+                Err(_) => String::from_utf8_lossy(bytes),
+            };
             self.handle_line(&line, &mut out);
             start = end + 1;
         }
-        self.tail.drain(..start);
+        tail.drain(..start);
+        self.tail = tail;
         // 滞留的半行超过上限：上游一直不发换行，再收下去内存就没有上界。丢弃这一截并
         // 判定这条流失败 —— 既不整行透传、也不截断后继续解析。判据放在消费完整行
         // **之后**：一个分片里可以有很多条完整的短行，只有剩下没见到换行的那一截才
@@ -777,38 +784,53 @@ impl ReasoningCoalescer {
     /// 只带一个 delta 成员的帧（`reasoning_content` 合并帧与 `content` 补发帧
     /// 共用同一套 id / created / model 兜底）。`member` 只传本模块的常量字面量。
     fn delta_frame(&self, member: &str, text: &str) -> Frame {
+        let fallback_id;
         let id = match &self.meta.id {
-            Some(value) if is_truthy(value) => value.clone(),
-            _ => Value::String(format!("wb-coalesce-{}", logging::now_ms())),
+            Some(value) if is_truthy(value) => value,
+            _ => {
+                fallback_id = Value::String(format!("wb-coalesce-{}", logging::now_ms()));
+                &fallback_id
+            }
         };
+        let fallback_created;
         let created = match &self.meta.created {
-            Some(value) if is_truthy(value) => value.clone(),
-            _ => Value::from(logging::now_ms() / 1000),
+            Some(value) if is_truthy(value) => value,
+            _ => {
+                fallback_created = Value::from(logging::now_ms() / 1000);
+                &fallback_created
+            }
         };
+        let fallback_model;
         let model = match &self.meta.model {
             // 配置了回写时，合并帧也用客户端请求的名字（源实现 takeFrame 就是
             // 用 requestedModel 拼这一帧）；未配置回写时沿用上游最近一帧的值
-            _ if self.rewrite.is_some() => Value::String(
-                self.rewrite
-                    .as_ref()
-                    .map(|rewrite| rewrite.requested.clone())
-                    .unwrap_or_default(),
-            ),
-            Some(value) if is_truthy(value) => value.clone(),
-            _ => Value::String(String::new()),
+            _ if self.rewrite.is_some() => {
+                fallback_model = Value::String(
+                    self.rewrite
+                        .as_ref()
+                        .map(|rewrite| rewrite.requested.clone())
+                        .unwrap_or_default(),
+                );
+                &fallback_model
+            }
+            Some(value) if is_truthy(value) => value,
+            _ => {
+                fallback_model = Value::String(String::new());
+                &fallback_model
+            }
         };
         // 逐个值做 JSON 编码（字符串会带引号并转义，数字/布尔/null 原样）
         let encode =
             |value: &Value| serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
-        let text = format!(
-            r#"{{"id":{},"object":"chat.completion.chunk","created":{},"model":{},"choices":[{{"index":0,"delta":{{"{}":{}}},"finish_reason":null}}]}}"#,
-            encode(&id),
-            encode(&created),
-            encode(&model),
+        let text = serde_json::to_string(text).unwrap_or_else(|_| "null".to_string());
+        Bytes::from(format!(
+            "data: {{\"id\":{},\"object\":\"chat.completion.chunk\",\"created\":{},\"model\":{},\"choices\":[{{\"index\":0,\"delta\":{{\"{}\":{}}},\"finish_reason\":null}}]}}\n\n",
+            encode(id),
+            encode(created),
+            encode(model),
             member,
-            encode(&Value::String(text.to_string())),
-        );
-        Bytes::from(format!("data: {text}\n\n"))
+            text,
+        ))
     }
 }
 
@@ -1531,6 +1553,41 @@ mod tests {
         assert!(
             coalescer.push(b"data: [DONE]\n\n").is_empty(),
             "超限之后上游补上的换行与后续帧都不该再下发"
+        );
+    }
+
+    #[test]
+    fn coalescer_preserves_frame_bytes_for_mixed_utf8() {
+        let mut coalescer = ReasoningCoalescer::new();
+        // 汉字被 TCP 分片切成两半：按字节缓冲，完整后按合法 UTF-8 解析并合并
+        let reasoning = r#"data: {"id":"c1","model":"m","created":1,"choices":[{"index":0,"delta":{"reasoning_content":"思考"}}]}"#;
+        let split = reasoning.find('思').unwrap() + 1;
+        let mut rest = reasoning.as_bytes()[split..].to_vec();
+        rest.push(b'\n');
+        assert!(coalescer.push(&reasoning.as_bytes()[..split]).is_empty());
+        assert!(coalescer.push(&rest).is_empty());
+        let frame = coalescer.flush_reasoning().expect("应冲刷合并后的思考帧");
+        let text = String::from_utf8(frame.to_vec()).expect("合并帧必须是合法 UTF-8");
+        assert_eq!(
+            text,
+            "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"思考\"},\"finish_reason\":null}]}\n\n"
+        );
+
+        // 非法 UTF-8 字节：按替换字符解码后原样透传，不丢异常帧
+        let invalid = coalescer.push(b"data: {\"bad\":\"\xff\"}\n");
+        assert_eq!(invalid.len(), 1);
+        assert_eq!(
+            invalid[0].as_ref(),
+            b"data: {\"bad\":\"\xef\xbf\xbd\"}\n\n",
+            "非法 UTF-8 行应按 U+FFFD 解码后原样透传"
+        );
+
+        // 同一次 push 混合非 data 行、空行与 data 行
+        let out = coalescer.push(b": keepalive\n\ndata: [DONE]\n");
+        let frames: Vec<&[u8]> = out.iter().map(|frame| frame.as_ref()).collect();
+        assert_eq!(
+            frames,
+            vec![b": keepalive\n\n".as_slice(), b"data: [DONE]\n\n".as_slice()]
         );
     }
 }

@@ -80,7 +80,12 @@ impl UsageStream {
         }
         // 同一来源分片的完整行一起下发，避免把原有 SSE 帧拆成多次交付。
         if self.pending.len() > 1 {
-            let mut combined = Vec::new();
+            let total: usize = self
+                .pending
+                .iter()
+                .filter_map(|item| item.as_ref().ok().map(Bytes::len))
+                .sum();
+            let mut combined = Vec::with_capacity(total);
             while let Some(Ok(bytes)) = self.pending.pop_front() {
                 combined.extend_from_slice(&bytes);
             }

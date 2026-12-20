@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -244,18 +245,13 @@ pub fn account_display_name(account: &Value) -> String {
 
 /// 汇总当前所有可见提供商的账号、配额分组和轻量对话模型，供前端配置弹窗和手动预热使用。
 pub fn list_provider_options(store: &AccountStore) -> Vec<WarmupProviderOption> {
-    let listed = store.list_accounts();
-    let accounts = listed
-        .get("accounts")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let snapshot = store.routing_snapshot();
     let usage_map = usage_records::cached_snapshot();
 
     let mut provider_order: Vec<String> = Vec::new();
-    let mut by_provider: HashMap<String, Vec<Value>> = HashMap::new();
-    for account in accounts {
-        let provider = routing::provider_of(&account).to_string();
+    let mut by_provider: HashMap<String, Vec<Arc<Value>>> = HashMap::new();
+    for account in snapshot.accounts.iter() {
+        let provider = routing::provider_of(account).to_string();
         if provider.is_empty()
             || !crate::server::core::account_store::store_view::account_visible(&provider)
         {
@@ -264,7 +260,7 @@ pub fn list_provider_options(store: &AccountStore) -> Vec<WarmupProviderOption> 
         if !by_provider.contains_key(&provider) {
             provider_order.push(provider.clone());
         }
-        by_provider.entry(provider).or_default().push(account);
+        by_provider.entry(provider).or_default().push(account.clone());
     }
 
     let mut result = Vec::new();

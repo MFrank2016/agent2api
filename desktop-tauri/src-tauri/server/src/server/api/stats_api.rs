@@ -654,8 +654,12 @@ pub async fn stats_request_terminate(
 }
 
 /// GET /api/retention
+pub(super) fn retention_snapshot() -> Value {
+    retention_json(config::retention_settings())
+}
+
 pub async fn get_retention(State(_state): State<ServerState>) -> Response {
-    ok_json(retention_json(config::retention_settings()))
+    ok_json(retention_snapshot())
 }
 
 /// PUT /api/retention —— 支持部分更新三档天数及 logRetentionCount / requestLogRetentionCount。

@@ -2,7 +2,7 @@
 //! 顺序为既有usage锁(需要时) -> CONFIG_UPDATE_LOCK -> 短CONFIG读锁(释放)
 //! -> 审批门(释放) -> 落库 -> CONFIG写锁；持审批门绝不进入其他存储锁。
 
-use std::sync::MutexGuard;
+use std::sync::{Arc, MutexGuard};
 
 use serde_json::{Map, Value};
 
@@ -111,7 +111,7 @@ pub(super) fn write_snapshot() -> Option<RuntimeConfig> {
     let snapshot = {
         let guard = CONFIG.read();
         match guard {
-            Ok(guard) => guard.as_ref().cloned(),
+            Ok(guard) => guard.as_ref().map(|config| RuntimeConfig::clone(config)),
             Err(_) => None,
         }
     };
@@ -140,7 +140,7 @@ pub(super) fn failed() {
 pub(super) fn publish(next: RuntimeConfig) -> bool {
     let applied = match CONFIG.write() {
         Ok(mut guard) => {
-            *guard = Some(next);
+            *guard = Some(Arc::new(next));
             true
         }
         Err(_) => false,

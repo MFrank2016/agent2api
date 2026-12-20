@@ -237,38 +237,12 @@ pub async fn execute_magpie_plugin_check(manual: bool) -> Result<Detail, String>
 }
 
 pub async fn check_magpie_for_plugins_page() -> serde_json::Value {
-    let interval = super::interval(super::MAGPIE_PLUGIN);
-    match task_state::claim(
-        super::MAGPIE_PLUGIN,
-        interval,
-        true,
-        task_state::ManualBackoff::Bypass,
-        1000,
-    ) {
-        Ok(task_state::Claim::Acquired(guard)) => {
-            if let Ok(recorder) = Recorder::start(super::MAGPIE_PLUGIN, "manual", None) {
-                let _ = crate::server::core::runtime_capacity::background_scope(
-                    complete_magpie_plugin(guard, recorder),
-                )
-                .await;
-            } else {
-                drop(guard);
-                return plugin_host::script::check_updates().await;
-            }
-        }
-        Ok(task_state::Claim::Deferred(mut state)) => {
-            let started = logging::now_ms();
-            while state.running() && logging::now_ms() - started < 60_000 {
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                let Ok(next) = task_state::read(super::MAGPIE_PLUGIN) else { break };
-                state = next;
-            }
-        }
-        Err(_) => {
-            return plugin_host::script::check_updates().await;
-        }
-    }
-    plugin_host::script::updates_snapshot()
+    launch_magpie_for_refresh();
+    let mut result = plugin_host::script::catalog_status();
+    let updates = plugin_host::script::updates_snapshot();
+    result["checkedAt"] = updates["checkedAt"].clone();
+    result["updates"] = updates["updates"].clone();
+    result
 }
 
 pub fn launch_magpie_for_refresh() {

@@ -33,6 +33,10 @@
 //! 在界面上点击触发，点击即意图。但**查询与执行分开两条端点**：页面展开
 //! 只查（`GET`）、按钮才是写（`POST`），不给「看一眼就改状态」留机会。
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
 use serde_json::Value;
 
 use axum::body::Bytes;
@@ -42,6 +46,35 @@ use crate::server::core::account_store::AccountStore;
 use crate::server::errors::management_error;
 use crate::server::http::ok_json;
 use crate::server::ServerState;
+
+const GROWTH_CACHE_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+struct GrowthStatusCache {
+    entries: HashMap<String, (Instant, Value)>,
+}
+
+impl GrowthStatusCache {
+    fn get(&self, account_id: &str, now: Instant) -> Option<Value> {
+        self.entries.get(account_id).and_then(|(stored_at, value)| {
+            (now.saturating_duration_since(*stored_at) < GROWTH_CACHE_TTL)
+                .then(|| value.clone())
+        })
+    }
+
+    fn store(&mut self, account_id: String, now: Instant, value: Value) {
+        self.entries.insert(account_id, (now, value));
+    }
+
+    fn invalidate(&mut self, account_id: &str) {
+        self.entries.remove(account_id);
+    }
+}
+
+fn growth_cache() -> &'static Mutex<GrowthStatusCache> {
+    static CACHE: OnceLock<Mutex<GrowthStatusCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(GrowthStatusCache::default()))
+}
 
 /// 解析请求体（缺省 / 非 JSON 一律给空对象）。
 fn parse_body(body: &Bytes) -> Value {
@@ -58,6 +91,23 @@ fn account_of(store: &AccountStore, account_id: &str) -> Result<Value, Response>
         .ok_or_else(|| management_error(404, "账号不存在"))
 }
 
+/// 取账号的 provider（找不到报 404）；账号读取放到阻塞线程池，避免异步线程上解密全量账号。
+async fn provider_of_account(state: &ServerState, account_id: &str) -> Result<String, Response> {
+    let store = state.store().clone();
+    let account_id = account_id.to_string();
+    let provider = crate::server::core::blocking::run(move || {
+        let snapshot = store.routing_snapshot();
+        snapshot
+            .public_by_id
+            .get(&account_id)
+            .and_then(|account| account.get("provider").and_then(Value::as_str))
+            .map(str::to_string)
+    })
+    .await
+    .map_err(|error| management_error(error.status_code, error.message))?;
+    provider.ok_or_else(|| management_error(404, "账号不存在"))
+}
+
 /// 调一次管理动作（账号归属校验 + 插件调用）。
 ///
 /// 归属校验留在网关：`admin.action` 只会打到**该 provider 的插件进程**，
@@ -69,12 +119,7 @@ async fn call_action(
     action: &str,
     payload: &Value,
 ) -> Result<Value, Response> {
-    let account = account_of(state.store(), account_id)?;
-    let provider = account
-        .get("provider")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
+    let provider = provider_of_account(state, account_id).await?;
     if !crate::server::core::plugin_host::serves_provider(&provider) {
         return Err(management_error(
             400,
@@ -84,7 +129,6 @@ async fn call_action(
     let Some(adapter) = crate::server::core::providers::adapter::adapter_by_id(&provider) else {
         return Err(management_error(400, "该账号的提供商未注册"));
     };
-    let _ = account;
     adapter
         .admin_action(state.store(), account_id, action, payload)
         .await
@@ -96,9 +140,23 @@ async fn call_action(
 /// 返回四块：成长任务清单（含每任务的展示与支持标记）、能量/连登读数、
 /// 猫猫旅行状态、开学季概况（含抽奖余额）。各块相互独立：某一块拉取失败
 /// 只在该块给 `error` 字段，不影响其余（用户要看到「哪块坏了」）。
-pub async fn status(state: &ServerState, account_id: &str) -> Response {
+pub async fn status(state: &ServerState, account_id: &str, refresh: bool) -> Response {
+    if !refresh {
+        if let Ok(cache) = growth_cache().lock() {
+            if let Some(data) = cache.get(account_id, Instant::now()) {
+                return ok_json(data);
+            }
+        }
+    }
     match call_action(state, account_id, "growth.status", &Value::Null).await {
-        Ok(data) => ok_json(data),
+        Ok(data) => {
+            let mut cache = growth_cache()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            cache.store(account_id.to_string(), Instant::now(), data.clone());
+            drop(cache);
+            ok_json(data)
+        }
         Err(response) => response,
     }
 }
@@ -113,7 +171,10 @@ pub async fn status(state: &ServerState, account_id: &str) -> Response {
 pub async fn run_task(state: &ServerState, account_id: &str, body: &Bytes) -> Response {
     let payload = parse_body(body);
     match call_action(state, account_id, "growth.task", &payload).await {
-        Ok(data) => ok_json(data),
+        Ok(data) => {
+            growth_cache().lock().ok().map(|mut cache| cache.invalidate(account_id));
+            ok_json(data)
+        }
         Err(response) => response,
     }
 }
@@ -124,7 +185,10 @@ pub async fn run_task(state: &ServerState, account_id: &str, body: &Bytes) -> Re
 pub async fn school_run(state: &ServerState, account_id: &str, body: &Bytes) -> Response {
     let payload = parse_body(body);
     match call_action(state, account_id, "growth.school", &payload).await {
-        Ok(data) => ok_json(data),
+        Ok(data) => {
+            growth_cache().lock().ok().map(|mut cache| cache.invalidate(account_id));
+            ok_json(data)
+        }
         Err(response) => response,
     }
 }
@@ -134,7 +198,10 @@ pub async fn school_run(state: &ServerState, account_id: &str, body: &Bytes) -> 
 /// 一趟只推进一步（无猫 → 领养；idle → 派出；arrived → 领奖；traveling → 跳过）。
 pub async fn travel_run(state: &ServerState, account_id: &str) -> Response {
     match call_action(state, account_id, "growth.travel", &Value::Null).await {
-        Ok(data) => ok_json(data),
+        Ok(data) => {
+            growth_cache().lock().ok().map(|mut cache| cache.invalidate(account_id));
+            ok_json(data)
+        }
         Err(response) => response,
     }
 }
@@ -153,7 +220,9 @@ pub fn supports_growth(account: &Value) -> bool {
 mod tests {
     use std::time::Duration;
 
-    use super::account_of;
+    use serde_json::json;
+
+    use super::*;
     use crate::server::db::test_temp;
 
     /// 按 id 取一条账号不该等账号库的写锁，也不该把整张账号表读出来。
@@ -172,4 +241,19 @@ mod tests {
         assert_eq!(found.as_deref(), Some(id.as_str()));
     }
 
+
+    #[test]
+    fn growth_status_cache_invalidated_by_refresh_and_not_caching_errors() {
+        let now = Instant::now();
+        let mut cache = GrowthStatusCache::default();
+        let value = json!({ "tasks": [{ "key": "daily" }] });
+        assert!(cache.get("acc-1", now).is_none());
+        cache.store("acc-1".to_string(), now, value.clone());
+        assert_eq!(cache.get("acc-1", now + Duration::from_secs(30)), Some(value.clone()));
+        assert!(cache.get("acc-1", now + Duration::from_secs(61)).is_none());
+        cache.invalidate("acc-1");
+        assert!(cache.get("acc-1", now).is_none(), "刷新动作后应失效");
+        // 失败不写入缓存：只有 store 才会产生命中
+        assert!(cache.get("acc-2", now).is_none());
+    }
 }

@@ -53,6 +53,8 @@ import {
 
 /** 进度轮询间隔：下载 25MB 左右，1 秒足够顺滑又不会太密（照旧实现） */
 const POLL_MS = 1000
+const CHECK_POLL_MS = 2000
+const CHECK_POLL_TIMEOUT_MS = 75_000
 
 /**
  * 容器内更新（Linux headless / Docker）的下载速度与安装包不同量级：
@@ -882,7 +884,14 @@ async function check(): Promise<UpdateInfo | null> {
   try {
     const api = shared().workbuddyDesktop
     if (!api) throw new Error(t('后端桥不可用'))
-    const info = await api.checkUpdate()
+    let info = await api.checkUpdate()
+    const deadline = Date.now() + CHECK_POLL_TIMEOUT_MS
+    while (info?.checking === true && Date.now() < deadline) {
+      await new Promise<void>(resolve => { window.setTimeout(resolve, CHECK_POLL_MS) })
+      const next = await api.getUpdateStatus()
+      if (next) info = next
+    }
+    if (info?.checking === true) throw new Error(t('检查更新超时，请稍后重试'))
     result = info ?? null
     const completedTask = serviceUpdateTask(result)
     if (completedTask && isMatchedCompletedServiceTask(result, completedTask)) {
@@ -890,8 +899,10 @@ async function check(): Promise<UpdateInfo | null> {
     }
     // 时刻以后端返回的为准：这一下可能落在定时任务刚查完的缓存上，用本地时钟会把
     // 几分钟前的结果标成「刚刚查的」
-    publish({ info: result, checkedAt: Number(result?.checkedAt) || Date.now(), checkError: '' })
-    failedOnCheckedAt = -1
+    const checkedAt = Number(result?.checkedAt) || Date.now()
+    const backendError = result?.lastError ? describeBackendError(result.lastError) : ''
+    publish({ info: result, checkedAt, checkError: backendError })
+    failedOnCheckedAt = backendError ? (Number(result?.checkedAt) || 0) : -1
     rememberCurrentVersion(result)
     if (result?.sourceRepository) applySourceRepository(result.sourceRepository)
   } catch (error) {

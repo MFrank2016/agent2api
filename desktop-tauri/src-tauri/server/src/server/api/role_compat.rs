@@ -28,8 +28,12 @@ use crate::server::logging;
 use crate::server::ServerState;
 
 /// GET /api/developer-role-compat —— 当前开关状态
+pub(super) fn snapshot() -> Value {
+    role_compat_json()
+}
+
 pub async fn get_role_compat(State(_state): State<ServerState>) -> Response {
-    ok_json(role_compat_json())
+    ok_json(snapshot())
 }
 
 /// PUT /api/developer-role-compat —— body `{developerRoleCompat: true|false}`

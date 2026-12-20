@@ -368,6 +368,8 @@ pub(crate) async fn download_locked(
     crate::server::core::limiter::sources::reload();
     crate::server::core::limiter::counter::invalidate();
     crate::server::core::key_usage::invalidate();
+    crate::server::core::key_quota::invalidate();
+    crate::server::api::keys_api::invalidate_usage_summary();
     if let Err(error) = crate::server::core::plugin_host::script::reconcile_after_restore(db).await {
         logging::log_with_level(
             "[CloudSync]",

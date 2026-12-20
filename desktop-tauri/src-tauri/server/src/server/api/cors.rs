@@ -29,8 +29,12 @@ use crate::server::logging;
 use crate::server::ServerState;
 
 /// GET /api/cors —— 当前开关状态
+pub(super) fn snapshot() -> Value {
+    cors_json()
+}
+
 pub async fn get_cors(State(_state): State<ServerState>) -> Response {
-    ok_json(cors_json())
+    ok_json(snapshot())
 }
 
 /// PUT /api/cors —— body `{corsEnabled: true|false}`

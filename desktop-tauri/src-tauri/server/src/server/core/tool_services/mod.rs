@@ -207,15 +207,25 @@ pub fn service_protocols(service: &str) -> Vec<&'static str> {
         .collect()
 }
 
-pub fn capability_count(service: &str) -> u32 {
+fn capability_count_in(config_value: Option<&ToolConfig>, service: &str) -> u32 {
     if service == IMAGE_GENERATION_SERVICE_ID {
-        return if image_config::load().is_some_and(|config| config.editing.is_some()) { 3 } else { 2 };
+        let editing = config_value
+            .and_then(image_config::loaded_from)
+            .is_some_and(|config| config.editing.is_some());
+        return if editing { 3 } else { 2 };
     }
     CAPABILITY_COUNTS
         .iter()
         .find(|(id, _)| *id == service)
         .map(|(_, count)| *count)
         .unwrap_or(0)
+}
+
+pub fn capability_count(service: &str) -> u32 {
+    if service == IMAGE_GENERATION_SERVICE_ID {
+        return capability_count_in(Some(&load()), service);
+    }
+    capability_count_in(None, service)
 }
 
 pub fn package_name(service: &str) -> &'static str {
@@ -456,6 +466,10 @@ pub fn is_enabled(service: &str, protocol: &str) -> bool {
     if let Some(skill) = custom_skill::find(service) {
         return protocol == "skill" && skill.enabled;
     }
+    is_enabled_in(&load(), service, protocol)
+}
+
+fn is_enabled_in(config_value: &ToolConfig, service: &str, protocol: &str) -> bool {
     if !supports_protocol(service, protocol) {
         return false;
     }
@@ -464,7 +478,7 @@ pub fn is_enabled(service: &str, protocol: &str) -> bool {
     if protocol == "api" {
         return true;
     }
-    load()
+    config_value
         .enabled
         .get(service)
         .and_then(|entry| entry.get(protocol))
@@ -498,6 +512,14 @@ pub fn set_enabled(service: &str, protocol: &str, enabled: bool) -> Result<Value
     Ok(service_info(service, protocol))
 }
 
+fn builtin_timeout_seconds(config_value: &ToolConfig, service: &str) -> u64 {
+    if service == PLUGIN_BUILDER_SERVICE_ID {
+        return 0;
+    }
+    let value = config_value.timeouts.get(service).copied().unwrap_or(30);
+    value.clamp(TIMEOUT_MIN_SECONDS, TIMEOUT_MAX_SECONDS)
+}
+
 pub fn timeout_seconds(service: &str) -> u64 {
     if let Some(mcp) = custom_mcp::find(service) {
         return mcp.timeout_seconds;
@@ -505,8 +527,7 @@ pub fn timeout_seconds(service: &str) -> u64 {
     if is_standalone_skill(service) {
         return 0;
     }
-    let value = load().timeouts.get(service).copied().unwrap_or(30);
-    value.clamp(TIMEOUT_MIN_SECONDS, TIMEOUT_MAX_SECONDS)
+    builtin_timeout_seconds(&load(), service)
 }
 
 pub fn set_timeout(service: &str, seconds: u64) -> Result<Value, String> {
@@ -532,24 +553,18 @@ pub fn set_timeout(service: &str, seconds: u64) -> Result<Value, String> {
 
 /* ─── 服务清单 ─────────────────────────────────────────────── */
 
-pub fn service_info(service: &str, protocol: &str) -> Value {
-    if let Some(mcp) = custom_mcp::find(service) {
-        return custom_mcp::service_info(&mcp);
-    }
-    if let Some(skill) = custom_skill::find(service) {
-        return custom_skill::service_info(&skill);
-    }
-    let standalone = is_standalone_skill(service);
+fn builtin_service_info(config_value: &ToolConfig, service: &str, protocol: &str) -> Value {
+    let standalone = service == PLUGIN_BUILDER_SERVICE_ID;
     let mut info = json!({
         "id": service,
         "protocol": protocol,
         "key": format!("{service}:{protocol}"),
-        "enabled": is_enabled(service, protocol),
-        "capability_count": capability_count(service),
+        "enabled": is_enabled_in(config_value, service, protocol),
+        "capability_count": capability_count_in(Some(config_value), service),
         "endpoint": endpoint(service, protocol),
         "package_name": package_name(service),
         "version": version(service),
-        "timeout_seconds": timeout_seconds(service),
+        "timeout_seconds": builtin_timeout_seconds(config_value, service),
         "standalone": standalone,
         "requires_api_key": !standalone,
     });
@@ -563,16 +578,26 @@ pub fn service_info(service: &str, protocol: &str) -> Value {
     info
 }
 
+pub fn service_info(service: &str, protocol: &str) -> Value {
+    if let Some(mcp) = custom_mcp::find(service) {
+        return custom_mcp::service_info(&mcp);
+    }
+    if let Some(skill) = custom_skill::find(service) {
+        return custom_skill::service_info(&skill);
+    }
+    builtin_service_info(&load(), service, protocol)
+}
+
 pub fn list_services(protocol: Option<&str>) -> Vec<Value> {
+    let config_value = load();
     let mut rows = Vec::new();
     for service in SERVICE_IDS {
         for supported in service_protocols(service) {
             if protocol.is_none() || protocol == Some(supported) {
-                rows.push(service_info(service, supported));
+                rows.push(builtin_service_info(&config_value, service, supported));
             }
         }
     }
-    let config_value = load();
     if protocol.is_none() || protocol == Some("skill") {
         for skill in &config_value.custom_skills {
             rows.push(custom_skill::service_info(skill));

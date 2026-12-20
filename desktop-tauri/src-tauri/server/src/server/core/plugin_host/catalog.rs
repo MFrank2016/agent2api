@@ -254,6 +254,27 @@ pub async fn refresh(manual: bool) -> Result<Value, String> {
     run_claimed_refresh(channel_key, channels, manual, guard, recorder).await
 }
 
+/// 后台触发一轮插件目录检查：占位成功即返回，不等待外网；并发点击复用同一轮。
+pub fn launch_refresh(manual: bool) -> bool {
+    let Ok((channel_key, channels, Claim::Acquired(guard))) = claim_refresh(manual) else {
+        return false;
+    };
+    crate::spawn_task(async move {
+        let recorder = crate::server::core::maintenance::storage::Recorder::start(
+            crate::server::core::maintenance::PLUGIN_CATALOG,
+            if manual { "manual" } else { "automatic" },
+            None,
+        )
+        .ok();
+        if let Err(error) =
+            run_claimed_refresh(channel_key, channels, manual, guard, recorder).await
+        {
+            logging::verbose("[Plugin]", &format!("插件目录检查失败：{error}"));
+        }
+    });
+    true
+}
+
 async fn fetch_catalog(channels: crate::server::config::UpdateChannels) -> Result<Value, UpdateError> {
     let fallback_url = format!("{}/catalog?stable={}&beta={}", update::INDEX_SOURCE, u8::from(channels.stable), u8::from(channels.beta));
     let response = crate::server::core::update::website::fetch_json_with_fallback(
@@ -718,4 +739,39 @@ pub fn spawn() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ensure_test_task_state() {
+        static INIT: std::sync::Once = std::sync::Once::new();
+        INIT.call_once(|| {
+            if !task_state::is_installed() {
+                let (db, guard) =
+                    crate::server::db::test_temp::TempDb::open("plugin-catalog-single-flight");
+                Box::leak(Box::new(guard));
+                task_state::install(Some(db));
+            }
+        });
+    }
+
+    #[test]
+    fn plugin_check_concurrent_requests_reuse_single_flight() {
+        ensure_test_task_state();
+        let first = claim_refresh(true).expect("首次触发应取得占位");
+        assert!(matches!(&first.2, Claim::Acquired(_)));
+        let second = claim_refresh(true).expect("并发触发应被占位挡住");
+        assert!(matches!(second.2, Claim::Deferred(_)));
+        drop(first);
+
+        let community = super::super::third_party::catalog::claim_community(true)
+            .expect("首次社区目录触发应取得占位");
+        assert!(matches!(&community, Claim::Acquired(_)));
+        let community_again = super::super::third_party::catalog::claim_community(true)
+            .expect("并发社区目录触发应被占位挡住");
+        assert!(matches!(community_again, Claim::Deferred(_)));
+        drop(community);
+    }
 }

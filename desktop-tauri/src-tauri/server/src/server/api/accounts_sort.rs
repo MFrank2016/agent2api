@@ -3,12 +3,10 @@ use axum::response::Response;
 use serde_json::Value;
 
 use crate::server::{config, errors, ServerState};
-use crate::server::core::{account_order, routing};
 use crate::server::http::{ok_json, parse_body};
 
 pub fn get_sorting(state: &ServerState) -> Response {
-    let accounts = routing::accounts_of(&state.store().list_visible_accounts());
-    ok_json(serde_json::json!(account_order::sorting(&accounts, crate::server::logging::now_ms())))
+    ok_json(crate::server::core::accounts_list::sorting(state.store()))
 }
 
 pub fn save_sorting(state: &ServerState, body: &Bytes) -> Response {

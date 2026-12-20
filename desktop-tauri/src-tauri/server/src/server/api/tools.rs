@@ -69,13 +69,20 @@ fn with_port(host: &str, port: u16) -> String {
 
 /// GET /api/tools/servers?protocol=skill|mcp
 pub async fn get_servers(Query(query): Query<HashMap<String, String>>) -> Response {
-    let protocol = query.get("protocol").map(String::as_str);
-    if let Some(protocol) = protocol {
+    let protocol = query.get("protocol").cloned();
+    if let Some(protocol) = protocol.as_deref() {
         if !tool_services::is_protocol(protocol) {
             return errors::management_error(400, "未知的工具服务协议");
         }
     }
-    ok_json(Value::Array(tool_services::list_services(protocol)))
+    match tokio::task::spawn_blocking(move || {
+        Value::Array(tool_services::list_services(protocol.as_deref()))
+    })
+    .await
+    {
+        Ok(value) => ok_json(value),
+        Err(error) => errors::management_error(500, error.to_string()),
+    }
 }
 
 /// PATCH /api/tools/servers/{id} `{protocol, enabled?, timeout_seconds?}`

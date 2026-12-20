@@ -1,6 +1,12 @@
+use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, OnceLock};
+
 use crate::server::core::upstream::usage;
 use crate::server::logging;
-use crate::server::request_stats::{AttemptDetail, LimiterEvent, NewRequestEntry, PrivacyHit, RetryEvent, SensitiveHit};
+use crate::server::request_stats::{
+    AttemptDetail, LimiterEvent, NewRequestEntry, PrivacyHit, RequestSource, RequestStats,
+    RetryEvent, RunningProgress, SensitiveHit,
+};
 
 use super::pipeline::{truncate_chars, RecordContext, ERROR_SUMMARY_CHARS};
 
@@ -81,21 +87,264 @@ pub(super) fn stored_privacy_hits(list: &[usage::PrivacyHit]) -> Vec<PrivacyHit>
         .collect()
 }
 
-pub fn record_entry(context: &RecordContext, fallback_error: Option<String>) {
-    crate::server::core::blocking::in_place(|| persist(context, fallback_error));
+const RECORD_QUEUE_CAPACITY: usize = 1024;
+
+enum RecordJob {
+    Started {
+        stats: Arc<RequestStats>,
+        id: String,
+        ts: i64,
+        model: String,
+        client_model: String,
+        reasoning: String,
+        client_protocol: String,
+        source: RequestSource,
+        is_test: bool,
+    },
+    Finished {
+        context: RecordContext,
+        fallback_error: Option<String>,
+        finished_at: i64,
+    },
+    Interrupted {
+        stats: Arc<RequestStats>,
+        id: String,
+        error: String,
+        progress: RunningProgress,
+        finished_at: i64,
+    },
 }
 
-fn persist(context: &RecordContext, fallback_error: Option<String>) {
+#[derive(Debug)]
+enum QueueMsg<J> {
+    Job(J),
+    Flush(SyncSender<()>),
+    #[cfg(test)]
+    Stop,
+}
+
+struct RecordQueue<J> {
+    tx: Mutex<SyncSender<QueueMsg<J>>>,
+    #[cfg(test)]
+    join: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl<J: Send + 'static> RecordQueue<J> {
+    fn start(capacity: usize, handle: impl Fn(J) + Send + 'static) -> Self {
+        let (tx, rx) = sync_channel::<QueueMsg<J>>(capacity);
+        let spawned = std::thread::Builder::new()
+            .name("record-writer".to_string())
+            .spawn(move || {
+                while let Ok(message) = rx.recv() {
+                    match message {
+                        QueueMsg::Job(job) => {
+                            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                handle(job)
+                            }))
+                            .is_err()
+                            {
+                                eprintln!("[Stats] 记账队列任务异常，已跳过并继续处理后续记录");
+                            }
+                        }
+                        QueueMsg::Flush(done) => {
+                            let _ = done.send(());
+                        }
+                        #[cfg(test)]
+                        QueueMsg::Stop => break,
+                    }
+                }
+            });
+        #[cfg(test)]
+        let join = match spawned {
+            Ok(handle) => Some(handle),
+            Err(error) => {
+                eprintln!("[Stats] 记账队列线程启动失败，将回退同步写入: {error}");
+                None
+            }
+        };
+        #[cfg(not(test))]
+        if let Err(error) = spawned {
+            eprintln!("[Stats] 记账队列线程启动失败，将回退同步写入: {error}");
+        }
+        Self {
+            tx: Mutex::new(tx),
+            #[cfg(test)]
+            join: Mutex::new(join),
+        }
+    }
+
+    fn sender(&self) -> SyncSender<QueueMsg<J>> {
+        self.tx
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    /// 返回 `Err(job)` 表示队列已满或写线程不可用，调用方应同步执行该任务。
+    fn try_enqueue(&self, job: J) -> Result<(), J> {
+        match self.sender().try_send(QueueMsg::Job(job)) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(QueueMsg::Job(job))) => Err(job),
+            Err(TrySendError::Disconnected(QueueMsg::Job(job))) => Err(job),
+            Err(_) => unreachable!(),
+        }
+    }
+
+    fn flush(&self) {
+        let (done_tx, done_rx) = sync_channel(0);
+        if self.sender().send(QueueMsg::Flush(done_tx)).is_ok() {
+            let _ = done_rx.recv();
+        }
+    }
+
+    #[cfg(test)]
+    fn stop(&self) {
+        let _ = self.sender().send(QueueMsg::Stop);
+        let join = self
+            .join
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some(join) = join {
+            let _ = join.join();
+        }
+    }
+}
+
+static RECORD_QUEUE: OnceLock<RecordQueue<RecordJob>> = OnceLock::new();
+
+fn record_queue() -> &'static RecordQueue<RecordJob> {
+    RECORD_QUEUE.get_or_init(|| RecordQueue::start(RECORD_QUEUE_CAPACITY, execute))
+}
+
+fn execute(job: RecordJob) {
+    match job {
+        RecordJob::Started {
+            stats,
+            id,
+            ts,
+            model,
+            client_model,
+            reasoning,
+            client_protocol,
+            source,
+            is_test,
+        } => {
+            stats.record_started(
+                &id,
+                ts,
+                &model,
+                &client_model,
+                &reasoning,
+                &client_protocol,
+                &source,
+                is_test,
+            );
+        }
+        RecordJob::Finished {
+            context,
+            fallback_error,
+            finished_at,
+        } => persist(&context, fallback_error, finished_at),
+        RecordJob::Interrupted {
+            stats,
+            id,
+            error,
+            progress,
+            finished_at,
+        } => stats.finalize_interrupted(&id, &error, &progress, finished_at),
+    }
+}
+
+fn execute_fallback(job: RecordJob) {
+    crate::server::core::blocking::in_place(|| execute(job));
+}
+
+fn enqueue_or_fallback<J: Send + 'static>(
+    queue: &RecordQueue<J>,
+    job: J,
+    flush_pending: bool,
+    fallback: impl FnOnce(J),
+) {
+    if let Err(job) = queue.try_enqueue(job) {
+        if flush_pending {
+            // 终态回退先排空更早任务（含同请求的 started），保证 started 先于终态；
+            // worker 已不可用时 flush 会立即返回。
+            queue.flush();
+        }
+        fallback(job);
+    }
+}
+
+pub(super) fn enqueue_started(
+    stats: Arc<RequestStats>,
+    id: &str,
+    ts: i64,
+    model: &str,
+    client_model: &str,
+    reasoning: &str,
+    client_protocol: &str,
+    source: &RequestSource,
+    is_test: bool,
+) {
+    let job = RecordJob::Started {
+        stats,
+        id: id.to_string(),
+        ts,
+        model: model.to_string(),
+        client_model: client_model.to_string(),
+        reasoning: reasoning.to_string(),
+        client_protocol: client_protocol.to_string(),
+        source: source.clone(),
+        is_test,
+    };
+    enqueue_or_fallback(record_queue(), job, false, execute_fallback);
+}
+
+pub(super) fn enqueue_interrupted(
+    stats: Arc<RequestStats>,
+    id: &str,
+    error: &str,
+    progress: RunningProgress,
+    finished_at: i64,
+) {
+    let job = RecordJob::Interrupted {
+        stats,
+        id: id.to_string(),
+        error: error.to_string(),
+        progress,
+        finished_at,
+    };
+    enqueue_or_fallback(record_queue(), job, true, execute_fallback);
+}
+
+#[cfg(test)]
+pub(crate) fn flush_record_queue() {
+    record_queue().flush();
+}
+
+pub fn record_entry(context: &RecordContext, fallback_error: Option<String>) {
+    let job = RecordJob::Finished {
+        context: context.clone(),
+        fallback_error,
+        finished_at: logging::now_ms(),
+    };
+    enqueue_or_fallback(record_queue(), job, true, execute_fallback);
+}
+
+fn persist(context: &RecordContext, fallback_error: Option<String>, finished_at: i64) {
     super::vision_compat_record::persist(context);
     let mut snapshot = context.telemetry.snapshot();
-    let finished_at = logging::now_ms();
     let duration_ms = finished_at - context.started_at;
     let first_response_ms = snapshot
         .first_content_at
         .or(snapshot.first_response_at)
         .or(snapshot.first_frame_at)
         .map(|at| (at - context.started_at).max(0));
-    let attempt_started_at = snapshot.attempts_detail.last().and_then(|item| item.started_at);
+    let attempt_started_at = snapshot
+        .attempts_detail
+        .last()
+        .and_then(|item| item.started_at);
     let speed_protocol = if !context.client_protocol.is_empty() {
         context.client_protocol.as_str()
     } else {
@@ -222,4 +471,81 @@ fn persist(context: &RecordContext, fallback_error: Option<String>) {
             snapshot.cache_read_tokens,
         ),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_queue_preserves_enqueue_order() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let queue = RecordQueue::start(8, {
+            let seen = Arc::clone(&seen);
+            move |job: usize| seen.lock().unwrap().push(job)
+        });
+        for job in 0..5 {
+            queue.try_enqueue(job).expect("queue should accept job");
+        }
+        queue.flush();
+        assert_eq!(*seen.lock().unwrap(), vec![0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn record_queue_continues_after_job_panic() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let queue = RecordQueue::start(8, {
+            let seen = Arc::clone(&seen);
+            move |job: usize| {
+                if job == 1 {
+                    panic!("测试任务异常");
+                }
+                seen.lock().unwrap().push(job);
+            }
+        });
+        queue.try_enqueue(0).expect("queue should accept job");
+        queue.try_enqueue(1).expect("queue should accept job");
+        queue.try_enqueue(2).expect("queue should accept job");
+        queue.flush();
+        assert_eq!(*seen.lock().unwrap(), vec![0, 2]);
+        queue
+            .try_enqueue(3)
+            .expect("worker should still accept jobs");
+        queue.flush();
+        assert_eq!(*seen.lock().unwrap(), vec![0, 2, 3]);
+    }
+
+    #[test]
+    fn record_queue_falls_back_when_full_or_closed() {
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let queue = RecordQueue::start(1, {
+            let seen = Arc::clone(&seen);
+            move |job: usize| {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+                seen.lock().unwrap().push(job);
+            }
+        });
+        queue.try_enqueue(1).expect("first job accepted");
+        started_rx.recv().expect("worker picked first job");
+        queue.try_enqueue(2).expect("second job fills the buffer");
+        let rejected = queue.try_enqueue(3).expect_err("queue should be full");
+        assert_eq!(rejected, 3);
+        release_tx.send(()).unwrap();
+        release_tx.send(()).unwrap();
+        queue.flush();
+        assert_eq!(*seen.lock().unwrap(), vec![1, 2]);
+
+        let queue = RecordQueue::start(4, |_: usize| {});
+        queue.stop();
+        assert_eq!(queue.try_enqueue(9).expect_err("worker is closed"), 9);
+        let closed_seen = Arc::new(Mutex::new(Vec::new()));
+        enqueue_or_fallback(&queue, 9, true, {
+            let closed_seen = Arc::clone(&closed_seen);
+            move |job| closed_seen.lock().unwrap().push(job)
+        });
+        assert_eq!(*closed_seen.lock().unwrap(), vec![9]);
+    }
 }

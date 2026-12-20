@@ -435,7 +435,7 @@ pub async fn dispatch(
         ("PUT", "sorting") => return super::accounts_sort::save_sorting(&state, body),
         ("GET", "provider-groups") => return super::accounts_provider_groups::get_provider_groups(),
         ("PUT", "provider-groups") => return super::accounts_provider_groups::save_provider_groups(body),
-        ("GET", "export") => return export_accounts(&state),
+        ("GET", "export") => return export_accounts(&state).await,
         ("POST", "export-files") => return super::accounts_export::account_files(&state, body).await,
         ("POST", "import") => return import_accounts(&state, body).await,
         ("POST", "current") => return set_current(&state, body).await,
@@ -637,7 +637,8 @@ pub async fn dispatch(
         if let Some(id) = rest.strip_suffix("/growth") {
             let id = decode_segment(id);
             if !id.is_empty() {
-                return super::growth::status(&state, &id).await;
+                let refresh = query_param(query, "refresh").as_deref() == Some("1");
+                return super::growth::status(&state, &id, refresh).await;
             }
         }
         // 派猫猫旅行状态（卡片惰性查询，零写）。CN WorkBuddy 专有，见 `api::travel`。
@@ -1078,8 +1079,16 @@ pub async fn add_account(state: &ServerState, body: &Bytes) -> Response {
 
 // ─── GET /api/accounts/export ───────────────────────────────
 
-pub fn export_accounts(state: &ServerState) -> Response {
-    let data = crate::server::core::account_transfer::export_accounts(state.store());
+pub async fn export_accounts(state: &ServerState) -> Response {
+    let store = state.store().clone();
+    let data = match crate::server::core::blocking::run(move || {
+        crate::server::core::account_transfer::export_accounts(&store)
+    })
+    .await
+    {
+        Ok(data) => data,
+        Err(error) => return crate::server::errors::management_error(error.status_code, error.message),
+    };
     let count = data
         .get("accounts")
         .and_then(Value::as_array)

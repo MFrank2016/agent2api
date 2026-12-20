@@ -485,6 +485,69 @@ pub async fn query_all(store: &AccountStore, id: Option<&str>) -> Result<Value, 
     Ok(json!({ "results": results, "skipped": skipped }))
 }
 
+/// 批量 `GET /api/accounts/usage`（不带 id）：立即返回最近快照并与进行中任务状态合并，
+/// 同时用现有后台任务机制触发一轮刷新（单飞：已在跑的任务直接复用）。
+pub fn recent_usage_snapshot_with_refresh(store: &AccountStore) -> Result<Value, TargetError> {
+    let (targets, skipped) = resolve_batch_targets(store, None, None)?;
+    let supporting: Vec<&Value> = targets.iter().filter(|account| supports_usage(account)).collect();
+    let mut pending: Vec<(Value, Value)> = Vec::new();
+    for account in &supporting {
+        if let Some(job) = run::start(store, account, false, true) {
+            let state = job.state();
+            if matches!(state["status"].as_str(), Some("queued" | "running")) {
+                let name = account.get("name").cloned().unwrap_or(Value::Null);
+                pending.push((name, state));
+            }
+        }
+    }
+    let payload = snapshot(store);
+    let target_ids: std::collections::HashSet<&str> = supporting
+        .iter()
+        .filter_map(|account| account.get("id").and_then(Value::as_str))
+        .collect();
+    let rows = payload
+        .get("results")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let results = merge_recent_usage_results(rows, &pending, &target_ids);
+    Ok(json!({ "results": results, "skipped": skipped }))
+}
+
+fn merge_recent_usage_results(
+    mut rows: Vec<Value>,
+    pending: &[(Value, Value)],
+    target_ids: &std::collections::HashSet<&str>,
+) -> Vec<Value> {
+    rows.retain(|row| {
+        row.get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| target_ids.contains(id))
+    });
+    for (name, state) in pending {
+        let Some(id) = state.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(row) = rows
+            .iter_mut()
+            .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
+        {
+            row["queryStatus"] = state["status"].clone();
+            row["requestId"] = state["requestId"].clone();
+        } else {
+            rows.push(json!({
+                "id": id,
+                "name": name,
+                "usage": Value::Null,
+                "error": Value::Null,
+                "queryStatus": state["status"],
+                "requestId": state["requestId"],
+            }));
+        }
+    }
+    rows
+}
+
 // ─── 记录表写入与「余额不足自动禁用」钩子 ────────────────────
 
 /// 一行查询结果 → 记录表（`core::usage_records`）。读不出 id 的行看不懂，跳过。
@@ -733,10 +796,18 @@ pub fn snapshot(store: &AccountStore) -> Value {
 }
 
 pub fn snapshot_with_rev(store: &AccountStore, expected_results_rev: Option<&str>) -> Value {
+    let key = format!("all:{}", expected_results_rev.unwrap_or(""));
+    crate::server::api::accounts_usage_snapshot::cached_snapshot_response(
+        key,
+        || snapshot_with_rev_uncached(store, expected_results_rev),
+    )
+}
+
+fn snapshot_with_rev_uncached(store: &AccountStore, expected_results_rev: Option<&str>) -> Value {
     let queries = jobs::states(store);
     let records = usage_records::cached_snapshot();
     let cached = store.routing_snapshot();
-    let mut sorted_accounts: Vec<Value> = cached.public_accounts.iter().map(|a| a.as_ref().clone()).collect();
+    let mut sorted_accounts: Vec<&Value> = cached.public_accounts.iter().map(|a| a.as_ref()).collect();
     sorted_accounts.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
     let results_rev = crate::server::api::accounts_usage_snapshot::results_revision(&sorted_accounts, &records);
     let results_unchanged = expected_results_rev == Some(results_rev.as_str());
@@ -806,11 +877,11 @@ pub fn snapshot_with_rev(store: &AccountStore, expected_results_rev: Option<&str
         limiter_states.insert(id.to_string(), limiter::types::json_of(&limiter::evaluate::states(account, &source_facts, &counts, now)));
         limiter_models.entry(provider.to_string()).or_insert_with(|| Value::Array(limiter::sources::account_models(provider)));
     }
-    let visible_accounts: Vec<Value> = cached.public_accounts.iter()
+    let visible_accounts: Vec<&Value> = cached.public_accounts.iter()
         .filter(|account| crate::server::core::account_store::store_view::account_visible(
             crate::server::core::routing::provider_of(account),
         ))
-        .map(|account| account.as_ref().clone())
+        .map(|account| account.as_ref())
         .collect();
     let mut payload = json!({
         "at": at,
@@ -823,7 +894,7 @@ pub fn snapshot_with_rev(store: &AccountStore, expected_results_rev: Option<&str
         "limiterStates": limiter_states,
         "quotaSources": quota_sources,
         "limiterModels": limiter_models,
-        "sorting": crate::server::core::account_order::sorting(
+        "sorting": crate::server::core::account_order::sorting_refs(
             &visible_accounts, now,
         ),
         "resultsRev": results_rev,
@@ -839,6 +910,7 @@ pub fn snapshot_with_rev(store: &AccountStore, expected_results_rev: Option<&str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
     use crate::server::db::Db;
     use crate::server::errors::GatewayError;
     use tempfile::TempDir;
@@ -926,6 +998,34 @@ mod tests {
         })
         .expect("db open")
         .expect("insert account");
+    }
+
+    #[test]
+    fn batch_usage_without_id_reads_snapshot_and_schedules_refresh() {
+        let rows = vec![
+            json!({"id": "acc-1", "name": "账号1", "usage": {"totalLeft": 10}, "error": null}),
+            json!({"id": "acc-2", "name": "账号2", "usage": null, "error": "失败"}),
+            json!({"id": "acc-out-of-scope", "name": "其他", "usage": null, "error": null}),
+        ];
+        let pending = vec![
+            (
+                json!("账号2"),
+                json!({"id": "acc-2", "status": "running", "requestId": "req-2"}),
+            ),
+            (
+                json!("账号3"),
+                json!({"id": "acc-3", "status": "queued", "requestId": "req-3"}),
+            ),
+        ];
+        let target_ids: HashSet<&str> = ["acc-1", "acc-2", "acc-3"].into_iter().collect();
+        let merged = merge_recent_usage_results(rows, &pending, &target_ids);
+        assert_eq!(merged.len(), 3, "应过滤范围外账号并合并进行中任务");
+        assert_eq!(merged[0]["id"], json!("acc-1"));
+        assert_eq!(merged[1]["queryStatus"], json!("running"));
+        assert_eq!(merged[1]["requestId"], json!("req-2"));
+        assert_eq!(merged[2]["id"], json!("acc-3"));
+        assert_eq!(merged[2]["queryStatus"], json!("queued"));
+        assert_eq!(merged[2]["name"], json!("账号3"));
     }
 
     #[test]

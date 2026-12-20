@@ -362,10 +362,8 @@ pub async fn set_provider(body: Bytes) -> Response {
 }
 
 pub async fn check_update() -> Response {
-    let (official_res, _) = tokio::join!(
-        plugin_host::catalog::refresh(true),
-        plugin_host::third_party::catalog::refresh_all(true),
-    );
+    plugin_host::catalog::launch_refresh(true);
+    plugin_host::third_party::catalog::launch_refresh_all(true);
     let mut result = plugin_host::catalog::updates();
     let packs = plugin_host::list_packs();
     let states = crate::server::core::task_state::read_all().unwrap_or_default();
@@ -379,10 +377,9 @@ pub async fn check_update() -> Response {
             }
         }
     }
-    if let Err(error) = official_res {
-        result["error"] = json!(true);
-        result["reason"] = json!(error);
-    }
+    let checking = result["checking"] == true
+        || plugin_host::third_party::catalog::checking_with_states(&states);
+    result["checking"] = json!(checking);
     ok_json(result)
 }
 
@@ -419,19 +416,17 @@ async fn start_operation(body: Bytes, action: &str) -> Response {
 pub async fn release() -> Response {
     plugin_host::script::refresh_catalog();
     plugin_host::script::icons::wake(true);
-    let (official_res, _) = tokio::join!(
-        plugin_host::catalog::refresh(true),
-        plugin_host::third_party::catalog::refresh_all(true),
-    );
-    match official_res {
-        Ok(result) => ok_json(result),
-        Err(error) => {
-            let mut result = plugin_host::catalog::snapshot();
-            result["error"] = json!(true);
-            result["reason"] = json!(error);
-            ok_json(result)
-        }
-    }
+    plugin_host::catalog::launch_refresh(true);
+    plugin_host::third_party::catalog::launch_refresh_all(true);
+    let mut result = plugin_host::catalog::snapshot();
+    let states = crate::server::core::task_state::read_all().unwrap_or_default();
+    let script_status = plugin_host::script::catalog_status();
+    let checking = result["checking"] == true
+        || plugin_host::third_party::catalog::checking_with_states(&states)
+        || script_status["refreshing"] == true
+        || script_status["checking"] == true;
+    result["checking"] = json!(checking);
+    ok_json(result)
 }
 
 fn pack_size_error() -> String {
@@ -488,4 +483,57 @@ fn pack_bytes(body: &[u8]) -> Result<Vec<u8>, String> {
         return Err(pack_size_error());
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::core::task_state::TaskState;
+    use std::collections::HashMap;
+
+    #[test]
+    fn plugin_check_endpoints_return_current_snapshot_while_refreshing() {
+        let now = crate::server::logging::now_ms();
+        let state: TaskState = serde_json::from_value(json!({
+            "lastSuccessAt": 1_000,
+            "lastAttemptAt": 2_000,
+            "lastError": "上次刷新失败",
+            "value": {
+                "channels": crate::server::config::update_channels(),
+                "plugins": [{
+                    "id": "demo",
+                    "name": "Demo",
+                    "version": "1.0.0",
+                    "platforms": [{"target": "wasm32-unknown-unknown"}]
+                }]
+            },
+            "owner": "test-owner",
+            "leaseUntil": now + 60_000,
+        }))
+        .expect("running task state should deserialize");
+        assert!(state.running());
+        let community: TaskState = serde_json::from_value(json!({
+            "owner": "test-owner",
+            "leaseUntil": now + 60_000,
+        }))
+        .expect("running task state should deserialize");
+
+        let mut states = HashMap::new();
+        states.insert(plugin_host::catalog::key(), state);
+        states.insert("pluginCommunityWasmCatalog".to_string(), community);
+
+        let catalog = plugin_host::catalog::snapshot_with_states(&states);
+        assert_eq!(catalog["checking"], json!(true));
+        assert_eq!(catalog["checkedAt"], json!(1_000));
+        assert_eq!(catalog["plugins"][0]["id"], json!("demo"));
+        assert_eq!(catalog["reason"], json!("上次刷新失败"));
+
+        let updates = plugin_host::catalog::updates_with_packs(&[], &catalog);
+        assert_eq!(updates["checking"], json!(true));
+        assert_eq!(updates["checkedAt"], json!(1_000));
+        assert_eq!(
+            plugin_host::third_party::catalog::checking_with_states(&states),
+            true
+        );
+    }
 }

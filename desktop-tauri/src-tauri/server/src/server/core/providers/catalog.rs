@@ -8,7 +8,7 @@ mod routing;
 mod snapshot;
 mod view;
 
-pub(crate) use snapshot::{config_changed, generation, invalidate, validation_snapshot, ValidationCache};
+pub(crate) use snapshot::{config_changed, generation, invalidate, validation_snapshot, CatalogCacheKey, ValidationCache};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -169,14 +169,22 @@ pub fn active_manifests(store: &AccountStore) -> Vec<(String, Vec<Value>)> {
     }).collect()
 }
 
-fn aggregate_source(active: &[(String, Vec<Value>)]) -> (&'static str, i64) {
-    match active {
-        [(provider, _)] => {
+fn aggregate_source<'a>(providers: impl Iterator<Item = &'a str>) -> (&'static str, i64) {
+    let mut first = None;
+    let mut count = 0usize;
+    for provider in providers {
+        if first.is_none() {
+            first = Some(provider);
+        }
+        count += 1;
+    }
+    match first {
+        None => ("none", 0),
+        Some(provider) if count == 1 => {
             let (remote, refreshed_at) = refresh_meta_for_provider(provider);
             (if remote { "remote" } else { "builtin" }, refreshed_at)
         }
-        [] => ("none", 0),
-        _ => ("aggregate", active.first().map(|(provider, _)| refresh_meta_for_provider(provider).1).unwrap_or(0)),
+        Some(provider) => ("aggregate", refresh_meta_for_provider(provider).1),
     }
 }
 

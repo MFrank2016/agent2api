@@ -54,7 +54,6 @@ use crate::server::core::compact_routing::{self, RequestFormat};
 use crate::server::core::title_routing;
 use crate::server::core::upstream::cancellation;
 use crate::server::core::upstream::continuation::{self, Continuation};
-use crate::server::core::upstream::usage::RequestTelemetry;
 use crate::server::core::upstream::{sse, ForwardOutcome, ForwardRequest};
 use crate::server::errors::GatewayError;
 use crate::server::http::raw_json;
@@ -167,15 +166,13 @@ pub async fn chat_completions(
     );
 
     // 原始请求的去重键已在模型改写前计算。
-    let telemetry = Arc::new(RequestTelemetry::with_model_key(key_source.map(|Extension(source)| source)));
-    telemetry.note_downstream_request_id(&headers);
-    telemetry.capture_prompt_request(&request_source, &client_model);
-    let telemetry = Arc::new(RequestTelemetry::with_id());
-    // 命中的网关 Key 身份（schema v17）：挂到 telemetry 旁路，记账点从快照里读。
-    // `None`（免鉴权 / 环境变量 Key / 未知 Key）时不挂，槽位保持空串。
-    if let Some(scope) = scope.as_ref() {
-        telemetry.set_key(scope.key_id(), scope.key_name());
-    }
+    let telemetry = super::request_prepare::model_entry_telemetry(
+        key_source.map(|Extension(source)| source),
+        &headers,
+        scope.as_ref(),
+        &request_source,
+        &client_model,
+    );
     // 「进行中」行：模型解析已成功、转发即将开始 —— 先插一条 status=0 的明细，
     // 让请求日志在响应还没跑完时就能看到这条请求（收尾时由 `record` 的 UPDATE
     // 补全终态字段，生命周期见 `RequestStats::record_started`）。早失败路径

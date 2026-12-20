@@ -22,8 +22,12 @@ use crate::server::http::{ok_json, parse_body};
 use crate::server::logging;
 use crate::server::ServerState;
 
+pub(super) fn snapshot() -> Value {
+    sanitize_json()
+}
+
 pub async fn get_sanitize(State(_state): State<ServerState>) -> Response {
-    ok_json(sanitize_json())
+    ok_json(snapshot())
 }
 
 pub async fn put_sanitize(State(_state): State<ServerState>, body: Bytes) -> Response {

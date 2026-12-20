@@ -236,3 +236,43 @@ mod retry_and_error_policy_tests {
         assert_eq!(fallback_cfg.error_policy.settings.switches, 32);
     }
 }
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    #[test]
+    fn current_arc_reflects_config_update() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::current_arc_reflects_config_update"),
+            || {
+                init(None);
+                let before = current_arc();
+                assert!(!before.raw().contains_key(KEY_AUTO_CONTINUE));
+                let _ = set_auto_continue(true);
+                let after = current_arc();
+                assert!(!Arc::ptr_eq(&before, &after), "更新后应发布新快照");
+                assert_eq!(after.raw()[KEY_AUTO_CONTINUE], json!(true));
+                assert!(!before.raw().contains_key(KEY_AUTO_CONTINUE), "旧快照内容保持不变");
+            },
+        );
+    }
+
+    #[test]
+    fn config_snapshot_stays_alive_during_request() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::config_snapshot_stays_alive_during_request"),
+            || {
+                init(None);
+                let snapshot = current_arc();
+                let model = snapshot.default_model().to_string();
+                let _ = set_auto_continue(true);
+                assert_eq!(snapshot.default_model(), model.as_str());
+                assert!(!snapshot.raw().contains_key(KEY_AUTO_CONTINUE));
+                assert_eq!(current_arc().raw()[KEY_AUTO_CONTINUE], json!(true));
+            },
+        );
+    }
+}

@@ -98,10 +98,7 @@ async fn dispatch(
         // 网页端（web_shim 注入的面板）不传版本号：以服务端编译期版本为准；
         // 桌面壳与手机 App 显式传 ?current=，行为一致。
         let current = query_current(query);
-        return match state.update().check(&current).await {
-            Ok(data) => ok_json(data),
-            Err(error) => update_error(error),
-        };
+        return ok_json(state.update().trigger_check(&current));
     }
 
     if method == Method::POST && full_path == "/api/update/systemd" {

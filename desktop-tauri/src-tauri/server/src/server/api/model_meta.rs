@@ -46,8 +46,14 @@ fn metadata_json() -> serde_json::Value {
 }
 
 /// GET /api/models/metadata —— 开关 + 当前索引状态（来源 / 生成时刻 / 条数）
+pub(super) async fn snapshot() -> serde_json::Value {
+    tokio::task::spawn_blocking(metadata_json)
+        .await
+        .unwrap_or(serde_json::Value::Null)
+}
+
 pub async fn get_metadata(State(_state): State<ServerState>) -> Response {
-    ok_json(metadata_json())
+    ok_json(snapshot().await)
 }
 
 /// PUT /api/models/metadata —— body `{modelsDevEnabled: true|false}`

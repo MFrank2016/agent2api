@@ -2,11 +2,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde_json::{json, Map, Value};
 
-use crate::server::core::account_store::{AccountStore, RoutingSnapshot};
+use crate::server::core::account_store::AccountStore;
 use crate::server::core::capability;
 use crate::server::core::key_scope::{self, KeyScope};
 use crate::server::core::model_meta;
@@ -18,7 +18,7 @@ use super::routing::{
 };
 use super::{
     active_manifests, aggregate_source, all_provider_ids, managed_manifests, manifest_for_provider,
-    refresh_meta_for_provider,
+    refresh_meta_for_provider, CatalogCacheKey,
 };
 
 /// 一家会对外广告哪些名字：清单里原生的上游 id + **已启用**的映射别名。
@@ -62,62 +62,79 @@ fn advertised_names(
     names
 }
 
+fn merge_duplicate_item(existing: &mut Value, incoming: &Value) {
+    if incoming.get("supports_image_generation").and_then(Value::as_bool) == Some(true)
+        && existing.get("kind").and_then(Value::as_str) == Some("image")
+    {
+        existing["supports_image_generation"] = Value::Bool(true);
+    }
+    if incoming.get("supports_image_editing").and_then(Value::as_bool) == Some(true)
+        && existing.get("kind").and_then(Value::as_str) == Some("image")
+    {
+        existing["supports_image_editing"] = Value::Bool(true);
+        existing["supports_images"] = Value::Bool(true);
+        existing["input_modalities"] = json!(["text", "image"]);
+    }
+}
+
+fn public_builtin_items_for_provider(
+    rules: &model_rules::ModelRules,
+    provider: &str,
+    manifest: &[Value],
+) -> Vec<Value> {
+    let mut claimed = HashMap::<String, usize>::new();
+    let mut result: Vec<Value> = Vec::new();
+    for name in advertised_names(rules, provider, manifest) {
+        let Some(wire) = builtin_target(rules, provider, manifest, &name) else {
+            continue;
+        };
+        let Some(upstream) = manifest.iter().find(|item| model_id(item) == wire.model) else {
+            continue;
+        };
+        let custom_owned_by = rules
+            .binding(provider, &name, &wire.model)
+            .and_then(|mapping| mapping.owned_by.as_deref());
+        let owned_by = crate::server::core::models::resolve_owned_by(&name, custom_owned_by, provider);
+        let mut item = crate::server::core::models::list_item_with_owner(upstream, provider, &owned_by);
+        if let Some(index) = claimed.get(&name.to_lowercase()).copied() {
+            merge_duplicate_item(&mut result[index], &item);
+            continue;
+        }
+        claimed.insert(name.to_lowercase(), result.len());
+        if let Some(object) = item.as_object_mut() {
+            object.insert("id".to_string(), Value::String(name.clone()));
+            if !name.eq_ignore_ascii_case(&wire.model) {
+                object.insert("name".to_string(), Value::String(name));
+                object.insert("is_default".to_string(), Value::Bool(false));
+            } else if object
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|display| display == wire.model && display != name)
+            {
+                object.insert("name".to_string(), Value::String(name));
+            }
+        }
+        result.push(item);
+    }
+    result
+}
+
 /// 先在各提供商内判断绑定，再按对外名去重；不能先合并上游 ID 再拼别名，
 /// 否则某家关闭的映射会借另一家的同名上游重新出现在列表中。
-fn public_builtin_items(active: &[(String, Vec<Value>)]) -> Vec<(String, Value)> {
-    let rules = model_rules::shared();
-    let mut claimed = std::collections::HashMap::<String, usize>::new();
+fn merge_public_builtin<'a>(
+    providers: impl Iterator<Item = &'a ProviderCatalog>,
+) -> Vec<(String, Value)> {
+    let mut claimed = HashMap::<String, usize>::new();
     let mut result: Vec<(String, Value)> = Vec::new();
-    for (provider, manifest) in active {
-        let names = advertised_names(&rules, provider, manifest);
-        for name in names {
-            let Some(wire) = builtin_target(&rules, provider, manifest, &name) else {
-                continue;
-            };
-            let Some(upstream) = manifest.iter().find(|item| model_id(item) == wire.model) else {
-                continue;
-            };
-            let custom_owned_by = rules
-                .binding(provider, &name, &wire.model)
-                .and_then(|mapping| mapping.owned_by.as_deref());
-            let owned_by =
-                crate::server::core::models::resolve_owned_by(&name, custom_owned_by, provider);
-            let mut item =
-                crate::server::core::models::list_item_with_owner(upstream, provider, &owned_by);
+    for catalog in providers {
+        for item in &catalog.items {
+            let name = model_id(item);
             if let Some(index) = claimed.get(&name.to_lowercase()).copied() {
-                let existing = &mut result[index].1;
-                if item
-                    .get("supports_image_generation")
-                    .and_then(Value::as_bool)
-                    == Some(true)
-                    && existing.get("kind").and_then(Value::as_str) == Some("image")
-                {
-                    existing["supports_image_generation"] = Value::Bool(true);
-                }
-                if item.get("supports_image_editing").and_then(Value::as_bool) == Some(true)
-                    && existing.get("kind").and_then(Value::as_str) == Some("image")
-                {
-                    existing["supports_image_editing"] = Value::Bool(true);
-                    existing["supports_images"] = Value::Bool(true);
-                    existing["input_modalities"] = json!(["text", "image"]);
-                }
+                merge_duplicate_item(&mut result[index].1, item);
                 continue;
             }
             claimed.insert(name.to_lowercase(), result.len());
-            if let Some(object) = item.as_object_mut() {
-                object.insert("id".to_string(), Value::String(name.clone()));
-                if !name.eq_ignore_ascii_case(&wire.model) {
-                    object.insert("name".to_string(), Value::String(name));
-                    object.insert("is_default".to_string(), Value::Bool(false));
-                } else if object
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .is_some_and(|display| display == wire.model && display != name)
-                {
-                    object.insert("name".to_string(), Value::String(name));
-                }
-            }
-            result.push((provider.to_string(), item));
+            result.push((catalog.provider.clone(), item.clone()));
         }
     }
     result
@@ -127,7 +144,7 @@ fn public_builtin_items(active: &[(String, Vec<Value>)]) -> Vec<(String, Value)>
 fn provider_prefixed_items(
     store: &AccountStore,
     scope: Option<&KeyScope>,
-    active_builtin: &[(String, Vec<Value>)],
+    active_builtin: &[&ProviderCatalog],
     allowed_account_providers: Option<&HashSet<String>>,
     claimed: &mut HashSet<String>,
 ) -> Vec<(String, Value)> {
@@ -161,10 +178,9 @@ fn provider_prefixed_items(
         out.push((provider.to_string(), item));
     };
 
-    for (provider, manifest) in active_builtin {
-        let items = public_builtin_items(&[(provider.clone(), manifest.clone())]);
-        for (_, item) in items {
-            push_prefixed(provider, item);
+    for catalog in active_builtin {
+        for item in &catalog.items {
+            push_prefixed(&catalog.provider, item.clone());
         }
     }
     for (provider, models) in super::super::custom::catalog_providers(store) {
@@ -186,57 +202,126 @@ fn provider_prefixed_items(
     out
 }
 
-struct PublicCatalogCache {
-    generation: u64,
-    accounts: Arc<RoutingSnapshot>,
-    built_at: Instant,
-    body: Value,
+struct ProviderCatalog {
+    provider: String,
+    items: Vec<Value>,
 }
 
-static PUBLIC_CATALOG_CACHE: OnceLock<Mutex<Option<PublicCatalogCache>>> = OnceLock::new();
-static PUBLIC_CATALOG_BUILD: OnceLock<Mutex<()>> = OnceLock::new();
+struct CatalogSnapshot {
+    key: CatalogCacheKey,
+    built_at: Instant,
+    providers: Vec<ProviderCatalog>,
+    public_body: OnceLock<Value>,
+    session_models: OnceLock<Arc<Vec<Value>>>,
+}
 
-fn cached_public_body(
-    cache: &Mutex<Option<PublicCatalogCache>>,
-    generation: u64,
-    accounts: &Arc<RoutingSnapshot>,
-) -> Option<Value> {
-    let guard = cache.lock().ok()?;
-    let entry = guard.as_ref()?;
-    (super::catalog_fresh(entry.generation, generation, entry.built_at.elapsed())
-        && Arc::ptr_eq(&entry.accounts, accounts))
-    .then(|| entry.body.clone())
+#[derive(Default)]
+struct CatalogCache {
+    state: Mutex<Option<Arc<CatalogSnapshot>>>,
+    build: Mutex<()>,
+}
+
+impl CatalogCache {
+    fn fresh(&self, key: &CatalogCacheKey) -> Option<Arc<CatalogSnapshot>> {
+        let guard = self.state.lock().ok()?;
+        let entry = guard.as_ref()?;
+        entry
+            .key
+            .fresh(key, entry.built_at.elapsed())
+            .then(|| Arc::clone(entry))
+    }
+
+    fn store(&self, snapshot: Arc<CatalogSnapshot>) {
+        if let Ok(mut guard) = self.state.lock() {
+            *guard = Some(snapshot);
+        }
+    }
+
+    fn get_or_build(
+        &self,
+        key: impl Fn() -> CatalogCacheKey,
+        build: impl FnOnce(&CatalogCacheKey) -> CatalogSnapshot,
+    ) -> Arc<CatalogSnapshot> {
+        if let Some(hit) = self.fresh(&key()) {
+            return hit;
+        }
+        let _gate = self.build.lock().unwrap_or_else(|error| error.into_inner());
+        let current = key();
+        if let Some(hit) = self.fresh(&current) {
+            return hit;
+        }
+        let snapshot = Arc::new(build(&current));
+        if current.same_source(&key()) {
+            self.store(Arc::clone(&snapshot));
+        }
+        snapshot
+    }
+}
+
+static CATALOG_CACHE: OnceLock<CatalogCache> = OnceLock::new();
+
+fn build_provider_catalogs(
+    active: impl IntoIterator<Item = (String, Vec<Value>)>,
+    mut build_items: impl FnMut(&str, &[Value]) -> Vec<Value>,
+) -> Vec<ProviderCatalog> {
+    active
+        .into_iter()
+        .map(|(provider, manifest)| {
+            let items = build_items(&provider, &manifest);
+            ProviderCatalog { provider, items }
+        })
+        .collect()
+}
+
+fn catalog_snapshot(store: &AccountStore) -> Arc<CatalogSnapshot> {
+    CATALOG_CACHE
+        .get_or_init(CatalogCache::default)
+        .get_or_build(
+            || CatalogCacheKey::capture(store),
+            |key| {
+                let rules = model_rules::shared();
+                let providers = build_provider_catalogs(active_manifests(store), |provider, manifest| {
+                    public_builtin_items_for_provider(&rules, provider, manifest)
+                });
+                CatalogSnapshot {
+                    key: key.clone(),
+                    built_at: Instant::now(),
+                    providers,
+                    public_body: OnceLock::new(),
+                    session_models: OnceLock::new(),
+                }
+            },
+        )
+}
+
+fn visible_providers<'a>(
+    snapshot: &'a CatalogSnapshot,
+    scope: Option<&KeyScope>,
+    allowed_account_providers: Option<&HashSet<String>>,
+) -> Vec<&'a ProviderCatalog> {
+    snapshot
+        .providers
+        .iter()
+        .filter(|catalog| {
+            key_scope::allows_provider(scope, &catalog.provider)
+                && allowed_account_providers
+                    .is_none_or(|allowed| allowed.contains(&catalog.provider.to_ascii_lowercase()))
+        })
+        .collect()
+}
+
+fn public_body<'a>(store: &AccountStore, snapshot: &'a CatalogSnapshot) -> &'a Value {
+    snapshot
+        .public_body
+        .get_or_init(|| build_models_response(store, snapshot, None))
 }
 
 pub fn models_response(store: &AccountStore, scope: Option<&KeyScope>) -> Value {
-    // 带 Key 的请求按 KeyScope 实时过滤，绝不读写公开目录缓存。
-    if scope.is_some() {
-        return models_response_with_active(store, scope, active_manifests(store));
+    let snapshot = catalog_snapshot(store);
+    match scope {
+        None => public_body(store, &snapshot).clone(),
+        Some(scope) => build_models_response(store, &snapshot, Some(scope)),
     }
-    let cache = PUBLIC_CATALOG_CACHE.get_or_init(|| Mutex::new(None));
-    let accounts = store.routing_snapshot();
-    let generation = super::generation();
-    if let Some(body) = cached_public_body(cache, generation, &accounts) {
-        return body;
-    }
-    // 单飞：拿 gate 后再查一次，避免并发请求重复构建全量目录。
-    let build = PUBLIC_CATALOG_BUILD.get_or_init(|| Mutex::new(()));
-    let _gate = build.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(body) = cached_public_body(cache, generation, &accounts) {
-        return body;
-    }
-    let body = models_response_with_active(store, None, active_manifests(store));
-    if super::generation() == generation && Arc::ptr_eq(&accounts, &store.routing_snapshot()) {
-        if let Ok(mut guard) = cache.lock() {
-            *guard = Some(PublicCatalogCache {
-                generation,
-                accounts,
-                built_at: Instant::now(),
-                body: body.clone(),
-            });
-        }
-    }
-    body
 }
 
 fn allowed_account_providers_for(store: &AccountStore, scope: Option<&KeyScope>) -> Option<HashSet<String>> {
@@ -255,30 +340,16 @@ fn allowed_account_providers_for(store: &AccountStore, scope: Option<&KeyScope>)
     })
 }
 
-fn filter_active_manifests(
-    active: Vec<(String, Vec<Value>)>,
-    scope: Option<&KeyScope>,
-    allowed_account_providers: Option<&HashSet<String>>,
-) -> Vec<(String, Vec<Value>)> {
-    active
-        .into_iter()
-        .filter(|(provider, _)| {
-            key_scope::allows_provider(scope, provider)
-                && allowed_account_providers
-                    .is_none_or(|allowed| allowed.contains(&provider.to_ascii_lowercase()))
-        })
-        .collect()
-}
-
-pub(super) fn models_response_with_active(
+fn build_models_response(
     store: &AccountStore,
+    snapshot: &CatalogSnapshot,
     scope: Option<&KeyScope>,
-    active: Vec<(String, Vec<Value>)>,
 ) -> Value {
     let allowed_account_providers = allowed_account_providers_for(store, scope);
-    let active = filter_active_manifests(active, scope, allowed_account_providers.as_ref());
-    let (source, refreshed_at) = aggregate_source(&active);
-    let mut data: Vec<_> = public_builtin_items(&active)
+    let visible = visible_providers(snapshot, scope, allowed_account_providers.as_ref());
+    let (source, refreshed_at) =
+        aggregate_source(visible.iter().map(|catalog| catalog.provider.as_str()));
+    let mut data: Vec<_> = merge_public_builtin(visible.iter().copied())
         .into_iter()
         .map(|(_, item)| item)
         .filter(|item| key_scope::allows_model(scope, &model_id(item)))
@@ -293,7 +364,7 @@ pub(super) fn models_response_with_active(
         for (_, item) in provider_prefixed_items(
             store,
             scope,
-            &active,
+            &visible,
             allowed_account_providers.as_ref(),
             &mut claimed,
         ) {
@@ -422,6 +493,21 @@ fn push_bare_owner(owners: &mut HashMap<String, Vec<String>>, id: &str, provider
     }
 }
 
+fn collect_builtin_bare_owners(
+    providers: &[&ProviderCatalog],
+    scope: Option<&KeyScope>,
+    owners: &mut HashMap<String, Vec<String>>,
+) {
+    for catalog in providers {
+        for item in &catalog.items {
+            let id = model_id(item);
+            if !id.is_empty() && key_scope::allows_model(scope, &id) && is_chat_catalog_item(item) {
+                push_bare_owner(owners, &id, &catalog.provider);
+            }
+        }
+    }
+}
+
 pub fn models_with_provider(store: &AccountStore, scope: Option<&KeyScope>) -> Vec<(String, Value)> {
     collect_models_with_providers(store, scope, false)
         .into_iter()
@@ -441,18 +527,21 @@ fn collect_models_with_providers(
     scope: Option<&KeyScope>,
     collect_all_owners: bool,
 ) -> Vec<(String, Value, Vec<String>)> {
+    let snapshot = catalog_snapshot(store);
+    collect_models_with_providers_from(store, &snapshot, scope, collect_all_owners)
+}
+
+fn collect_models_with_providers_from(
+    store: &AccountStore,
+    snapshot: &CatalogSnapshot,
+    scope: Option<&KeyScope>,
+    collect_all_owners: bool,
+) -> Vec<(String, Value, Vec<String>)> {
     let allowed_account_providers = allowed_account_providers_for(store, scope);
-    let active = filter_active_manifests(active_manifests(store), scope, allowed_account_providers.as_ref());
+    let visible = visible_providers(snapshot, scope, allowed_account_providers.as_ref());
     let mut bare_owners = HashMap::<String, Vec<String>>::new();
     if collect_all_owners {
-        for (provider, manifest) in &active {
-            for (_, item) in public_builtin_items(&[(provider.clone(), manifest.clone())]) {
-                let id = model_id(&item);
-                if !id.is_empty() && key_scope::allows_model(scope, &id) && is_chat_catalog_item(&item) {
-                    push_bare_owner(&mut bare_owners, &id, provider);
-                }
-            }
-        }
+        collect_builtin_bare_owners(&visible, scope, &mut bare_owners);
         for (provider, models) in super::super::custom::catalog_providers(store) {
             if !key_scope::allows_provider(scope, &provider)
                 || allowed_account_providers
@@ -470,7 +559,7 @@ fn collect_models_with_providers(
             }
         }
     }
-    let mut rows: Vec<(String, Value, Vec<String>)> = public_builtin_items(&active)
+    let mut rows: Vec<(String, Value, Vec<String>)> = merge_public_builtin(visible.iter().copied())
         .into_iter()
         .filter(|(_, item)| key_scope::allows_model(scope, &model_id(item)))
         .map(|(provider, item)| {
@@ -503,7 +592,7 @@ fn collect_models_with_providers(
     for (provider, item) in provider_prefixed_items(
         store,
         scope,
-        &active,
+        &visible,
         allowed_account_providers.as_ref(),
         &mut claimed,
     ) {
@@ -519,49 +608,41 @@ fn collect_models_with_providers(
     rows
 }
 
-pub fn session_models(store: &AccountStore) -> Vec<Value> {
-    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<Value>)>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(None));
-    if let Ok(guard) = cache.lock() {
-        if let Some((at, value)) = guard.as_ref() {
-            if at.elapsed() < Duration::from_secs(10) {
-                return value.clone();
-            }
-        }
-    }
-    let value: Vec<Value> = models_with_provider(store, None)
-        .into_iter()
-        .map(|(provider, mut item)| {
-            let is_default = item
-                .get("is_default")
-                .cloned()
-                .unwrap_or(Value::Bool(false));
-            if let Some(object) = item.as_object_mut() {
-                object.insert(
-                    "providerLabel".to_string(),
-                    Value::String(super::super::label_of(&provider)),
-                );
-                object.insert("provider".to_string(), Value::String(provider));
-                object.insert("isDefault".to_string(), is_default);
-            }
-            item
+pub fn session_models(store: &AccountStore) -> Arc<Vec<Value>> {
+    let snapshot = catalog_snapshot(store);
+    snapshot
+        .session_models
+        .get_or_init(|| {
+            let value: Vec<Value> = collect_models_with_providers_from(store, &snapshot, None, false)
+                .into_iter()
+                .map(|(provider, mut item, _)| {
+                    let is_default = item
+                        .get("is_default")
+                        .cloned()
+                        .unwrap_or(Value::Bool(false));
+                    if let Some(object) = item.as_object_mut() {
+                        object.insert(
+                            "providerLabel".to_string(),
+                            Value::String(super::super::label_of(&provider)),
+                        );
+                        object.insert("provider".to_string(), Value::String(provider));
+                        object.insert("isDefault".to_string(), is_default);
+                    }
+                    item
+                })
+                .collect();
+            Arc::new(value)
         })
-        .collect();
-    if let Ok(mut guard) = cache.lock() {
-        *guard = Some((Instant::now(), value.clone()));
-    }
-    value
+        .clone()
 }
 
 pub fn models_by_provider(store: &AccountStore) -> Value {
+    let snapshot = catalog_snapshot(store);
     let mut map = Map::new();
-    for (provider, manifest) in active_manifests(store) {
-        let mut names: Vec<_> = public_builtin_items(&[(provider.clone(), manifest)])
-            .into_iter()
-            .map(|(_, item)| model_id(&item))
-            .collect();
+    for catalog in &snapshot.providers {
+        let mut names: Vec<_> = catalog.items.iter().map(model_id).collect();
         names.sort_by_key(|name| name.to_lowercase());
-        map.insert(provider, json!(names));
+        map.insert(catalog.provider.clone(), json!(names));
     }
     for (provider, items) in super::super::custom::catalog_providers(store) {
         let mut names: Vec<_> = items.iter().map(model_id).collect();
@@ -591,6 +672,20 @@ pub fn models_by_provider(store: &AccountStore) -> Value {
         }
     }
     Value::Object(map)
+}
+
+pub(super) fn validation_catalog(store: &AccountStore) -> (bool, Vec<String>) {
+    let snapshot = catalog_snapshot(store);
+    let available = !snapshot.providers.is_empty()
+        || crate::server::core::providers::executable_provider_ids()
+            .iter()
+            .any(|id| snapshot.key.available_providers().contains(id));
+    let models = public_body(store, &snapshot)
+        .get("data")
+        .and_then(Value::as_array)
+        .map(|models| models.iter().map(model_id).collect())
+        .unwrap_or_default();
+    (available, models)
 }
 
 /// 管理视图里的一行模型（`models` 数组的一项）+ 它对应的默认映射。
@@ -895,6 +990,7 @@ pub fn manage_view(store: &AccountStore) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     /// `from_raw` 收的是整份 config（它自己取 `modelRules` 键），所以包一层
     fn rules_with(mappings: Value) -> model_rules::ModelRules {
@@ -999,5 +1095,131 @@ mod tests {
             .expect("默认启用时请求小写也应兼容路由");
         assert_eq!(wire.model, "Kimi-K3");
         assert_eq!(wire.reasoning.as_deref(), Some("low"));
+    }
+
+    fn test_cache_key(generation: u64) -> CatalogCacheKey {
+        let store = AccountStore::with_db(None);
+        CatalogCacheKey::new(
+            generation,
+            store.routing_snapshot(),
+            Arc::new(crate::server::config::current()),
+        )
+    }
+
+    fn model_item(id: &str) -> Value {
+        json!({ "id": id, "object": "model", "name": id })
+    }
+
+    fn provider_catalog(provider: &str, ids: &[&str]) -> ProviderCatalog {
+        ProviderCatalog {
+            provider: provider.to_string(),
+            items: ids.iter().map(|id| model_item(id)).collect(),
+        }
+    }
+
+    fn synthetic_snapshot(key: CatalogCacheKey, providers: Vec<ProviderCatalog>) -> CatalogSnapshot {
+        CatalogSnapshot {
+            key,
+            built_at: Instant::now(),
+            providers,
+            public_body: OnceLock::new(),
+            session_models: OnceLock::new(),
+        }
+    }
+
+    #[test]
+    fn scoped_catalog_reuses_public_build_without_cross_scope_leak() {
+        let key = test_cache_key(1);
+        let cache = CatalogCache::default();
+        let mut builds = 0usize;
+        let first = cache.get_or_build(
+            || key.clone(),
+            |key| {
+                builds += 1;
+                synthetic_snapshot(
+                    key.clone(),
+                    vec![
+                        provider_catalog("provider-a", &["model-a"]),
+                        provider_catalog("provider-b", &["model-b"]),
+                    ],
+                )
+            },
+        );
+        let again = cache.get_or_build(|| key.clone(), |_| panic!("相同目录键应命中缓存"));
+        assert_eq!(builds, 1);
+        assert!(Arc::ptr_eq(&first, &again));
+
+        let scope_a = KeyScope::from_allowlists(&["provider-a".to_string()], &[]);
+        let scope_b = KeyScope::from_allowlists(&["provider-b".to_string()], &[]);
+        let model_scope = KeyScope::from_allowlists(&[], &["model-b".to_string()]);
+        let ids = |scope: Option<&KeyScope>| -> Vec<String> {
+            let visible = visible_providers(&first, scope, None);
+            merge_public_builtin(visible.into_iter())
+                .into_iter()
+                .filter(|(_, item)| key_scope::allows_model(scope, &model_id(item)))
+                .map(|(_, item)| model_id(&item))
+                .collect()
+        };
+        assert_eq!(ids(None), vec!["model-a".to_string(), "model-b".to_string()]);
+        assert_eq!(ids(Some(&scope_a)), vec!["model-a".to_string()]);
+        assert_eq!(ids(Some(&scope_b)), vec!["model-b".to_string()]);
+        assert_eq!(ids(Some(&model_scope)), vec!["model-b".to_string()]);
+    }
+
+    #[test]
+    fn catalog_cache_invalidates_on_generation_or_snapshot_change() {
+        let store = AccountStore::with_db(None);
+        let accounts = store.routing_snapshot();
+        let config = Arc::new(crate::server::config::current());
+        let key = CatalogCacheKey::new(7, Arc::clone(&accounts), Arc::clone(&config));
+        assert!(key.fresh(&key, Duration::from_secs(29)));
+        assert!(!key.fresh(&key, Duration::from_secs(30)));
+        let next_generation = CatalogCacheKey::new(8, Arc::clone(&accounts), Arc::clone(&config));
+        assert!(!key.fresh(&next_generation, Duration::from_secs(1)));
+        let next_snapshot = CatalogCacheKey::new(7, store.routing_snapshot(), Arc::clone(&config));
+        assert!(!key.fresh(&next_snapshot, Duration::from_secs(1)));
+        let next_config = CatalogCacheKey::new(
+            7,
+            Arc::clone(&accounts),
+            Arc::new(crate::server::config::current()),
+        );
+        assert!(!key.fresh(&next_config, Duration::from_secs(1)));
+
+        let cache = CatalogCache::default();
+        cache.store(Arc::new(synthetic_snapshot(
+            key.clone(),
+            vec![provider_catalog("provider-a", &["model-a"])],
+        )));
+        assert!(cache.fresh(&key).is_some());
+        assert!(cache.fresh(&next_generation).is_none());
+        assert!(cache.fresh(&next_snapshot).is_none());
+        assert!(cache.fresh(&next_config).is_none());
+    }
+
+    #[test]
+    fn collect_models_with_providers_builds_each_provider_once() {
+        let mut calls = HashMap::<String, usize>::new();
+        let catalogs = build_provider_catalogs(
+            vec![
+                ("provider-a".to_string(), vec![model_item("model-a")]),
+                ("provider-b".to_string(), vec![model_item("model-b")]),
+            ],
+            |provider, manifest| {
+                *calls.entry(provider.to_string()).or_default() += 1;
+                manifest.iter().cloned().collect()
+            },
+        );
+        assert_eq!(calls.get("provider-a").copied(), Some(1));
+        assert_eq!(calls.get("provider-b").copied(), Some(1));
+
+        let snapshot = synthetic_snapshot(test_cache_key(1), catalogs);
+        let visible = visible_providers(&snapshot, None, None);
+        let mut owners = HashMap::new();
+        collect_builtin_bare_owners(&visible, None, &mut owners);
+        assert_eq!(owners.get("model-a"), Some(&vec!["provider-a".to_string()]));
+        assert_eq!(owners.get("model-b"), Some(&vec!["provider-b".to_string()]));
+        let rows = merge_public_builtin(visible.into_iter());
+        assert_eq!(rows.len(), 2);
+        assert_eq!(calls.len(), 2);
     }
 }

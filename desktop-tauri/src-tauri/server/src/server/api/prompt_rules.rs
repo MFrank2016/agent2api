@@ -51,14 +51,16 @@ fn view(config: &config::RuntimeConfig, state: &ServerState, providers: Value) -
     })
 }
 
+pub(super) async fn snapshot(state: &ServerState) -> Value {
+    let providers = super::prompt::provider_options(state).await;
+    let state = state.clone();
+    tokio::task::spawn_blocking(move || view(&config::current(), &state, providers))
+        .await
+        .unwrap_or(Value::Null)
+}
+
 pub async fn get_settings(State(state): State<ServerState>) -> Response {
-    let providers = super::prompt::provider_options(&state).await;
-    match tokio::task::spawn_blocking(move || {
-        view(&config::current(), &state, providers)
-    }).await {
-        Ok(value) => ok_json(value),
-        Err(error) => errors::management_error(500, error.to_string()),
-    }
+    ok_json(snapshot(&state).await)
 }
 
 #[derive(Deserialize)]

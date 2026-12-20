@@ -18,11 +18,15 @@ use crate::server::http::{ok_json, parse_body};
 use crate::server::logging;
 use crate::server::ServerState;
 
-pub async fn get_privacy(State(_state): State<ServerState>) -> Response {
+pub(super) fn snapshot() -> Value {
     let snapshot = config::current();
     let compiled = snapshot.privacy_settings();
     let revision = snapshot.privacy_revision();
-    ok_json(privacy_json(&compiled, revision, true))
+    privacy_json(&compiled, revision, true)
+}
+
+pub async fn get_privacy(State(_state): State<ServerState>) -> Response {
+    ok_json(snapshot())
 }
 
 pub async fn put_privacy(State(_state): State<ServerState>, body: Bytes) -> Response {

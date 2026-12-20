@@ -1,6 +1,8 @@
 //! 软件版本检查共用持久化排期，版本信息只从官网取得。
 //! 手动检查跳过自动排期，重叠请求共用结果。
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde_json::{json, Value};
 
 use crate::server::config::{self, UpdateChannels};
@@ -19,6 +21,18 @@ const REQUEST_TIMEOUT_MS: u64 = 30_000;
 /// 等待「正在跑的那一轮」的上限：略小于执行占位的租约（90 秒），
 /// 超时后按冷却/上次结果如实回答，而不是把用户挂在这里。
 const WAIT_RUNNING_MS: i64 = 75_000;
+
+/// 手动触发（HTTP 入口）是否已把一轮检查交给后台任务；状态接口据此在
+/// 任务尚未写入占位的极短窗口内也报告 `checking: true`。
+static TRIGGER_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+struct TriggerReset;
+
+impl Drop for TriggerReset {
+    fn drop(&mut self) {
+        TRIGGER_ACTIVE.store(false, Ordering::Release);
+    }
+}
 
 fn waiting_message(state: &TaskState) -> String {
     state.waiting_message()
@@ -119,7 +133,7 @@ impl UpdateManager {
         result["lastAttemptAt"] = json!(state.last_attempt_at);
         result["lastError"] = json!(state.last_error);
         result["nextCheckAt"] = json!(state.due_at());
-        result["checking"] = json!(state.running());
+        result["checking"] = json!(state.running() || TRIGGER_ACTIVE.load(Ordering::Acquire));
         result
     }
 
@@ -136,7 +150,11 @@ impl UpdateManager {
         let current = if current.is_empty() { CURRENT_VERSION } else { current };
         match self.check_state(current) {
             Ok(state) => self.checked_result(current, &state),
-            Err(error) => json!({ "checked": false, "lastError": error }),
+            Err(error) => json!({
+                "checked": false,
+                "lastError": error,
+                "checking": TRIGGER_ACTIVE.load(Ordering::Acquire),
+            }),
         }
     }
 
@@ -156,6 +174,47 @@ impl UpdateManager {
     /// 定时检查（「软件版本检查」任务）。
     pub async fn check_scheduled(&self, current_version: &str) -> Result<Value, UpdateError> {
         self.check_with_mode(current_version, false).await
+    }
+
+    /// HTTP 手动检查入口：立即返回当前已有结果（`checking: true`），
+    /// 后台触发一轮单飞检查；并发点击复用同一轮，不等待外网。
+    pub fn trigger_check(&self, current_version: &str) -> Value {
+        let current = current_version.trim();
+        let current = if current.is_empty() { CURRENT_VERSION } else { current };
+        let started = !TRIGGER_ACTIVE.swap(true, Ordering::AcqRel);
+        if started {
+            let manager = self.clone();
+            let version = current.to_string();
+            crate::spawn_task(async move {
+                let _reset = TriggerReset;
+                if let Err(error) = manager.run_triggered_check(&version).await {
+                    logging::log("[Update]", &format!("❌ {}", error.message));
+                }
+            });
+        }
+        let mut result = self.last_check_for(current);
+        if let Some(object) = result.as_object_mut() {
+            object.insert(
+                "checking".to_string(),
+                json!(started || TRIGGER_ACTIVE.load(Ordering::Acquire)),
+            );
+        }
+        result
+    }
+
+    async fn run_triggered_check(&self, current_version: &str) -> Result<Value, UpdateError> {
+        self.resolve_repository().await;
+        let guard = match self.claim_check(current_version, true).map_err(UpdateError::new)? {
+            Claim::Acquired(guard) => guard,
+            Claim::Deferred(state) => return Ok(self.checked_result(current_version, &state)),
+        };
+        let recorder = crate::server::core::maintenance::storage::Recorder::start(
+            crate::server::core::maintenance::UPDATE_CHECK,
+            "manual",
+            None,
+        )
+        .ok();
+        self.run_claimed_check(current_version, guard, recorder).await
     }
 
     pub(crate) fn claim_check(&self, current_version: &str, manual: bool) -> Result<Claim, String> {
@@ -579,5 +638,30 @@ mod tests {
             integrity::cached_for_url(&site_url),
             Some((hash.to_string(), 25_098_219))
         );
+    }
+
+    #[test]
+    fn checked_result_reports_checking_without_blocking() {
+        let manager = UpdateManager::new(std::env::temp_dir().join("agent2api-check-running-test"));
+        let state: TaskState = serde_json::from_value(json!({
+            "lastSuccessAt": 1_000,
+            "lastAttemptAt": 2_000,
+            "lastError": "上次检查失败",
+            "value": {
+                "repository": manager.repository(),
+                "channels": config::update_channels(),
+                "release": null,
+            },
+            "owner": "test-owner",
+            "leaseUntil": logging::now_ms() + 60_000,
+        }))
+        .expect("running task state should deserialize");
+        assert!(state.running());
+
+        let result = manager.checked_result("1.0.0", &state);
+        assert_eq!(result["checking"], json!(true));
+        assert_eq!(result["checkedAt"], json!(1_000));
+        assert_eq!(result["lastAttemptAt"], json!(2_000));
+        assert_eq!(result["lastError"], json!("上次检查失败"));
     }
 }

@@ -1618,7 +1618,7 @@ async fn attempt_queue(
             } else {
                 None
             };
-            let effective_body = route_body.as_ref().unwrap_or(body);
+            let effective_body: &serde_json::Value = route_body.as_deref().unwrap_or(body);
             let planned = if let Some(operation) = ctx.images {
                 adapter.build_image_request_async(&session, effective_body, ctx.client_headers, operation).await
             } else if subscription_native.is_some() {
@@ -1701,7 +1701,9 @@ async fn attempt_queue(
                 crate::server::core::providers::adapter::UpstreamResponse::Images(_) => "proprietary",
             });
             if crate::server::core::providers::subscriptions::native_protocol(provider_id).is_some() {
-                plan.body = strip_internal_fields(&plan.body).into_owned();
+                if let std::borrow::Cow::Owned(stripped) = strip_internal_fields(&plan.body) {
+                    plan.body = stripped;
+                }
             }
             if plan.policy.respect_model_cooldown {
                 let reset = target.account_id.as_deref().map(|account_id| {

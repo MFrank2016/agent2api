@@ -5,6 +5,7 @@ use serde_json::Value;
 use crate::server::config::{compact_routes, title_routes};
 use crate::server::core::{blocking, compact_routing, title_routing};
 use crate::server::core::key_scope::KeyScope;
+use crate::server::core::upstream::usage::RequestTelemetry;
 use crate::server::errors::GatewayError;
 use crate::server::request_stats::{RequestSource, RequestStats};
 use crate::server::ServerState;
@@ -166,6 +167,24 @@ fn validate_compact_access(state: &ServerState, model: &str, scope: Option<&KeyS
         .with_code("model_not_found"))
 }
 
+/// 三个模型入口共用的遥测构造：只建一个实例，保留 Key 来源、下游请求 id、
+/// Key 身份与 prompt 采集，避免入口内二次构造把先写入的字段遮蔽掉。
+pub(super) fn model_entry_telemetry(
+    key_source: Option<Arc<crate::server::config::model_key_source::Source>>,
+    headers: &axum::http::HeaderMap,
+    scope: Option<&KeyScope>,
+    source: &RequestSource,
+    client_model: &str,
+) -> Arc<RequestTelemetry> {
+    let telemetry = Arc::new(RequestTelemetry::with_model_key(key_source));
+    telemetry.note_downstream_request_id(headers);
+    if let Some(scope) = scope {
+        telemetry.set_key(scope.key_id(), scope.key_name());
+    }
+    telemetry.capture_prompt_request(source, client_model);
+    telemetry
+}
+
 pub(super) async fn record_started(
     stats: Arc<RequestStats>,
     id: &str,
@@ -177,8 +196,62 @@ pub(super) async fn record_started(
     source: &RequestSource,
     is_test: bool,
 ) {
-    // 进行中行写入与调用方创建断线守卫之间不能留下可取消的等待窗口。
-    blocking::in_place(|| {
-        stats.record_started(id, ts, model, client_model, reasoning, client_protocol, source, is_test);
-    });
+    // 入队是同步非 await 步骤，与调用方创建断线守卫之间不留可取消的等待窗口。
+    super::record_persist::enqueue_started(
+        stats, id, ts, model, client_model, reasoning, client_protocol, source, is_test,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderMap;
+
+    #[test]
+    fn model_entry_keeps_model_key_and_downstream_request_id() {
+        crate::test_support::isolated(
+            concat!(
+                module_path!(),
+                "::model_entry_keeps_model_key_and_downstream_request_id"
+            ),
+            || {
+                let dir = tempfile::tempdir().expect("创建临时目录失败");
+                let db = crate::server::db::Db::open(&dir.path().join("agent2api.db"))
+                    .expect("打开库失败");
+                crate::server::config::init(Some(db));
+                assert!(crate::server::config::replace_api_keys(serde_json::json!([{
+                    "id": "entry-key",
+                    "name": "Entry Key",
+                    "key": "sk-entry-test",
+                    "enabled": true
+                }])));
+                let (scope, source) =
+                    crate::server::config::model_key_source::authenticate_key("sk-entry-test")
+                        .expect("配置好的 Key 应能鉴权成功");
+                let mut headers = HeaderMap::new();
+                headers.insert("x-request-id", "entry-req".parse().unwrap());
+                let client_model = "entry-model";
+                let telemetry = model_entry_telemetry(
+                    Some(Arc::new(source)),
+                    &headers,
+                    Some(&scope),
+                    &RequestSource::default(),
+                    client_model,
+                );
+                assert!(
+                    telemetry.model_key_source().is_some(),
+                    "模型入口的 Key 来源必须保留"
+                );
+                let snapshot = telemetry.snapshot();
+                assert_eq!(snapshot.downstream_request_id, "x-request-id: entry-req");
+                assert_eq!(snapshot.key_id, "entry-key");
+                assert_eq!(snapshot.key_name, "Entry Key");
+                assert!(!snapshot.id.is_empty(), "关联 id 必须生成");
+                assert_eq!(snapshot.id, telemetry.id(), "关联 id 只生成一次");
+                let prompt = telemetry.prompt_request().expect("prompt 采集必须保留");
+                assert_eq!(prompt.client, "other");
+                assert_eq!(prompt.model, client_model);
+            },
+        );
+    }
 }

@@ -43,9 +43,9 @@ const MIN_API_KEY_LENGTH: usize = 8;
 const API_KEY_TOO_SHORT: &str = "API Key 至少需要 8 个字符";
 
 /// GET /api/config
-pub async fn get_config(State(_state): State<ServerState>) -> Response {
+pub(super) fn snapshot() -> Value {
     let snapshot = config::current();
-    ok_json(json!({
+    json!({
         "apiKey": snapshot.masked_api_key(),
         "apiKeySet": snapshot.api_key_set(),
         "locale": snapshot.locale(),
@@ -54,7 +54,11 @@ pub async fn get_config(State(_state): State<ServerState>) -> Response {
         config::KEY_SANITIZE_FINGERPRINTS: snapshot.sanitize_fingerprints(),
         config::KEY_NEW_ACCOUNTS_DISABLED_BY_DEFAULT: config::new_accounts_disabled_by_default(),
         config::KEY_CODEX_DEFAULT_SERVICE_TIER: config::codex_default_service_tier(),
-    }))
+    })
+}
+
+pub async fn get_config(State(_state): State<ServerState>) -> Response {
+    ok_json(snapshot())
 }
 
 /// POST /api/config（`PUT /api/config` 走同一处理函数，见模块头说明）

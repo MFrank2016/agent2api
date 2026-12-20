@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::server::core::account_store::{sql, state::StoredAccount, AccountStore};
+use crate::server::core::providers::DEFAULT_PROVIDER_ID;
 use crate::server::{config, logging};
 
 pub(crate) fn has_restrictions(profile: &config::RoutingProfile) -> bool {
@@ -20,15 +21,55 @@ fn excluded(profile: &config::RoutingProfile, account: &StoredAccount) -> bool {
             .any(|id| id == account.id())
 }
 
-pub(crate) fn legacy_snapshot(
+struct LegacyAccountRow {
+    id: String,
+    provider: String,
+    name: String,
+    enabled: bool,
+}
+
+impl LegacyAccountRow {
+    fn from_stored(account: &StoredAccount) -> Self {
+        Self {
+            id: account.id().to_string(),
+            provider: account.provider(),
+            name: account.name(),
+            enabled: account.enabled(),
+        }
+    }
+
+    /// 公开账号的 id/provider/enabled 与 `StoredAccount` 取值口径对齐（缺省/脏值分别回落空串与默认提供商）；
+    /// name 单独传入缓存里的原始 `StoredAccount::name()`，因为部分家的公开形态会把展示名改写成邮箱/昵称。
+    fn from_public(account: &Value, stored_name: &str) -> Self {
+        let provider = account
+            .get("provider")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|provider| !provider.is_empty())
+            .unwrap_or(DEFAULT_PROVIDER_ID);
+        Self {
+            id: account.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
+            provider: provider.to_string(),
+            name: stored_name.to_string(),
+            enabled: account.get("enabled").and_then(Value::as_bool) != Some(false),
+        }
+    }
+
+    fn excluded(&self, profile: &config::RoutingProfile) -> bool {
+        !profile.includes_provider(&self.provider)
+            || profile.excluded_accounts.iter().any(|id| id == &self.id)
+    }
+}
+
+fn legacy_snapshot_rows(
     profile: Option<&config::RoutingProfile>,
-    accounts: &[StoredAccount],
+    mut accounts: Vec<LegacyAccountRow>,
 ) -> Option<Value> {
     let profile = profile.filter(|profile| has_restrictions(profile))?;
-    let mut ordered: Vec<_> = accounts.iter().collect();
-    ordered.sort_by(|left, right| left.id().cmp(right.id()));
-    let states: Vec<_> = ordered.iter().map(|account| json!({
-        "id": account.id(), "provider": account.provider(), "name": account.name(), "enabled": account.enabled(),
+    accounts.sort_by(|left, right| left.id.cmp(&right.id));
+    let states: Vec<_> = accounts.iter().map(|account| json!({
+        "id": account.id.as_str(), "provider": account.provider.as_str(), "name": account.name.as_str(),
+        "enabled": account.enabled,
     })).collect();
     let revision = format!(
         "{:x}",
@@ -38,15 +79,36 @@ pub(crate) fn legacy_snapshot(
                 .as_bytes()
         )
     );
-    let affected: Vec<_> = ordered
-        .into_iter()
-        .filter(|account| account.enabled() && excluded(profile, account))
+    let affected: Vec<_> = accounts
+        .iter()
+        .filter(|account| account.enabled && account.excluded(profile))
         .map(|account| {
-            json!({ "id": account.id(), "name": account.name(), "provider": account.provider(),
-            "providerLabel": crate::server::core::providers::label_of(&account.provider()) })
+            json!({ "id": account.id.as_str(), "name": account.name.as_str(), "provider": account.provider.as_str(),
+            "providerLabel": crate::server::core::providers::label_of(&account.provider) })
         })
         .collect();
     Some(json!({ "revision": revision, "accounts": affected }))
+}
+
+pub(crate) fn legacy_snapshot(
+    profile: Option<&config::RoutingProfile>,
+    accounts: &[StoredAccount],
+) -> Option<Value> {
+    legacy_snapshot_rows(profile, accounts.iter().map(LegacyAccountRow::from_stored).collect())
+}
+
+pub(crate) fn legacy_snapshot_public(
+    profile: Option<&config::RoutingProfile>,
+    accounts: &[Arc<Value>],
+    stored_names: &[String],
+) -> Option<Value> {
+    let profile = profile.filter(|profile| has_restrictions(profile))?;
+    let rows = accounts
+        .iter()
+        .zip(stored_names)
+        .map(|(account, name)| LegacyAccountRow::from_public(account, name))
+        .collect();
+    legacy_snapshot_rows(Some(profile), rows)
 }
 
 pub(crate) fn migrate(store: &AccountStore, expected: &str) -> Result<(), String> {
@@ -101,7 +163,7 @@ pub(crate) fn migrate(store: &AccountStore, expected: &str) -> Result<(), String
     crate::server::core::providers::catalog::invalidate();
     *config::CONFIG
         .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(next);
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(next));
     crate::server::core::providers::catalog::invalidate();
     drop(guard);
     drop(update);

@@ -234,7 +234,7 @@ pub fn save_workspace(
     crate::server::core::providers::catalog::invalidate();
     *CONFIG
         .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(next);
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(next));
     crate::server::core::providers::catalog::invalidate();
     drop(guard);
     crate::server::core::cloud_sync::auto_sync::notify_change();
