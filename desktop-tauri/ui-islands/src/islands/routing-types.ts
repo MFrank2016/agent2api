@@ -424,29 +424,39 @@ export type RoutingBridge = {
   updateAccount(id: string, patch: Record<string, unknown>): Promise<unknown>;
 };
 export type RoutingHost = {
-  workbuddyDesktop?: RoutingBridge;
-  wbApp?: {
-    currentPage?: string;
-    showPage(page: string): void;
-    refresh?(): Promise<void>;
-  };
-  wbIcons?: { icon(name: string, size?: number): string };
-  wbPortPanel?: { gatewayBase(): string; sync?(): Promise<unknown> };
-  wbSettingsPanel?: { showCategory(category: string): void };
-  wbProviders?: { labelOf(id: string): string };
-  wbRequestDetail?: { open(id: string, row: unknown): void; close?(): void };
-  wbShell?: { toast(message: string, kind?: string): void };
-  wbUnits?: { formatTokens?(value: unknown): string };
-};
-export const host = () => window as unknown as RoutingHost;
+  workbuddyDesktop?: RoutingBridge
+  wbApp?: { currentPage?: string; showPage(page: string): void; refresh?(): Promise<void> }
+  wbIcons?: { icon(name: string, size?: number): string }
+  wbPortPanel?: { gatewayBase(): string; sync?(): Promise<unknown> }
+  wbSettingsPanel?: { showCategory(category: string): void }
+  wbProviders?: { labelOf(id: string): string }
+  wbRequestDetail?: { open(id: string, row: unknown): void; close?(): void }
+  wbShell?: { toast(message: string, kind?: string): void }
+  wbUnits?: { formatTokens?(value: unknown): string }
+}
+export const host = () => window as unknown as RoutingHost
+const workspaceInflight = new Map<string, Promise<RoutingWorkspaceResponse>>()
+const wrappedBridges = new WeakMap<RoutingBridge, RoutingBridge>()
 export function bridge(): RoutingBridge {
-  const api = host().workbuddyDesktop;
-  if (!api?.getRoutingWorkspace)
-    throw new Error(t("路由接口不可用，请确认网关与界面已更新"));
-  return api;
+  const api = host().workbuddyDesktop
+  if (!api?.getRoutingWorkspace) throw new Error(t('路由接口不可用，请确认网关与界面已更新'))
+  const cached = wrappedBridges.get(api)
+  if (cached) return cached
+  const getRoutingWorkspace = ((model?: string, options?: { rev?: string }) => {
+    const key = `${model ?? ''}\0${options?.rev ?? ''}`
+    const existing = workspaceInflight.get(key)
+    if (existing) return existing
+    const pending = (options ? api.getRoutingWorkspace(model, options) : api.getRoutingWorkspace(model))
+      .finally(() => {
+        if (workspaceInflight.get(key) === pending) workspaceInflight.delete(key)
+      })
+    workspaceInflight.set(key, pending)
+    return pending
+  }) as RoutingBridge['getRoutingWorkspace']
+  const wrapped: RoutingBridge = Object.create(api)
+  wrapped.getRoutingWorkspace = getRoutingWorkspace
+  wrappedBridges.set(api, wrapped)
+  return wrapped
 }
-export const errorMessage = (error: unknown) =>
-  error instanceof Error ? error.message : String(error);
-export function notify(message: string, kind = "ok"): void {
-  host().wbShell?.toast(message, kind);
-}
+export const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error)
+export function notify(message: string, kind = 'ok'): void { host().wbShell?.toast(message, kind) }

@@ -48,6 +48,8 @@
   "仅列出当前 Key 可用的模型与路由组": "",
   "仅覆盖下方发生改动的配置项，未改动项各自保留原值": "",
   "仅覆盖改动项，未改动配置保留各 Key 原值": "",
+  "今日 {tokens} tokens · {requests} 次": "今日 {tokens} tokens · {requests} 次",
+  "今日已用：{tokens} Token · {requests} 次请求": "今日已用：{tokens} Token · {requests} 次請求",
   "例如 Cursor / 公司电脑": "",
   "供应商名称": "",
   "保存后将把所选 Key 统一设为永久有效。": "",

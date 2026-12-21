@@ -2188,13 +2188,13 @@ fn session_revision_matches_legacy_canonical_serialization() {
 
 #[test]
 fn session_revision_changes_when_provider_groups_change() {
-    let base = json!({
+    let mut base = json!({
         "accounts": {
             "accounts": [],
             "providerGroups": { "groups": [], "assignments": {} }
         }
     });
-    let updated = json!({
+    let mut updated = json!({
         "accounts": {
             "accounts": [],
             "providerGroups": {
@@ -2203,7 +2203,7 @@ fn session_revision_changes_when_provider_groups_change() {
             }
         }
     });
-    assert_ne!(session_revision(&base, true), session_revision(&updated, true));
+    assert_ne!(session_revision(&mut base, true), session_revision(&mut updated, true));
 }
 
 // ─── POST /api/session/refresh ──────────────────────────────

@@ -363,77 +363,62 @@ export type MaskingPatch = {
 /** 本页用到的壳 / HTTP 桥（方法名与 bridge.rs 一一对应，一个都不能改） */
 export type SettingsBridge = {
   /** 'desktop' | 'web'：面板登录那一块只在网页端有意义 */
-  platform?: string;
-  getAppSettings(): Promise<AppSettings | null | undefined>;
-  saveAppSettings(patch: AppSettings): Promise<AppSettings | null | undefined>;
-  getGraphicsSettings?(): Promise<GraphicsSettings>;
-  saveGraphicsSettings?(enabled: boolean): Promise<void>;
-  exportAccounts(): Promise<ExportResult | null | undefined>;
-  importAccounts(): Promise<ImportResult | null | undefined>;
-  getRetention(): Promise<unknown>;
-  saveRetention(patch: Record<string, number | boolean>): Promise<unknown>;
-  getConfig?(): Promise<Record<string, unknown> | null>;
-  saveConfig?(
-    payload: Record<string, unknown>,
-  ): Promise<Record<string, unknown> | null>;
-  getRetry(): Promise<unknown>;
-  saveRetry(patch: Record<string, unknown>): Promise<unknown>;
-  getTimeouts(): Promise<unknown>;
-  saveTimeouts(patch: Record<string, number>): Promise<unknown>;
-  getStreamKeepalive(): Promise<unknown>;
-  saveStreamKeepalive(patch: {
-    enabled?: boolean;
-    seconds?: number;
-  }): Promise<unknown>;
-  getQueue(): Promise<unknown>;
-  saveQueue(patch: Record<string, number>): Promise<unknown>;
-  getImageCompress(): Promise<unknown>;
-  saveImageCompress(patch: Record<string, number | boolean>): Promise<unknown>;
-  getUsageSchedule?(): Promise<unknown>;
-  saveUsageSchedule?(patch: Record<string, unknown>): Promise<unknown>;
-  getDebug(options?: { lightweight?: boolean }): Promise<unknown>;
-  saveDebug(enabled: boolean): Promise<unknown>;
-  getSanitize(): Promise<unknown>;
-  saveSanitize(patch: boolean | SanitizePatch): Promise<unknown>;
-  /** 隐私脱敏：读 / 写 / 试运行 */
-  getPrivacy?(): Promise<unknown>;
-  savePrivacy?(payload: Record<string, unknown>): Promise<unknown>;
-  testPrivacy?(payload: {
-    text: string;
-    config?: Record<string, unknown>;
-  }): Promise<unknown>;
+  platform?: string
+  getAppSettings(): Promise<AppSettings | null | undefined>
+  saveAppSettings(patch: AppSettings): Promise<AppSettings | null | undefined>
+  getGraphicsSettings?(): Promise<GraphicsSettings>
+  saveGraphicsSettings?(enabled: boolean): Promise<void>
+  exportAccounts(): Promise<ExportResult | null | undefined>
+  importAccounts(): Promise<ImportResult | null | undefined>
+  getRetention(): Promise<unknown>
+  saveRetention(patch: Record<string, number | boolean>): Promise<unknown>
+  getConfig?(): Promise<Record<string, unknown> | null>
+  saveConfig?(payload: Record<string, unknown>): Promise<Record<string, unknown> | null>
+  getRetry(): Promise<unknown>
+  saveRetry(patch: Record<string, unknown>): Promise<unknown>
+  getTimeouts(): Promise<unknown>
+  saveTimeouts(patch: Record<string, number>): Promise<unknown>
+  getStreamKeepalive(): Promise<unknown>
+  saveStreamKeepalive(patch: { enabled?: boolean; seconds?: number }): Promise<unknown>
+  getQueue(): Promise<unknown>
+  saveQueue(patch: Record<string, number>): Promise<unknown>
+  getImageCompress(): Promise<unknown>
+  saveImageCompress(patch: Record<string, number | boolean>): Promise<unknown>
+  getUsageSchedule?(): Promise<unknown>
+  saveUsageSchedule?(patch: Record<string, unknown>): Promise<unknown>
+  getSafeguards?(): Promise<unknown>
+  saveSafeguards?(patch: Record<string, unknown>): Promise<unknown>
+  getDebug(options?: { lightweight?: boolean }): Promise<unknown>
+  saveDebug(enabled: boolean): Promise<unknown>
+  getSanitize(): Promise<unknown>
+  saveSanitize(patch: boolean | SanitizePatch): Promise<unknown>
+  getPrivacy?(): Promise<unknown>
+  savePrivacy?(payload: Record<string, unknown>): Promise<unknown>
+  testPrivacy?(payload: { text: string; config?: Record<string, unknown> }): Promise<unknown>
   /** 可逆出站脱敏（密钥 / 个人信息 / 自定义词）；GET 与 PUT 同形 */
-  getMasking(): Promise<unknown>;
-  saveMasking(patch: MaskingPatch): Promise<unknown>;
-  getThinkStrip(): Promise<unknown>;
-  saveThinkStrip(enabled: boolean): Promise<unknown>;
-  getProviderOptions(): Promise<unknown>;
-  saveProviderOption(
-    providerId: string,
-    key: string,
-    value: boolean | null,
-  ): Promise<unknown>;
-  getWebToolEmulation?(): Promise<unknown>;
-  saveWebToolEmulation?(enabled: boolean): Promise<unknown>;
-  getDeveloperRoleCompat(): Promise<unknown>;
-  saveDeveloperRoleCompat(enabled: boolean): Promise<unknown>;
-  getReasoningCollapse(): Promise<unknown>;
-  saveReasoningCollapse(enabled: boolean): Promise<unknown>;
-  getClineHeaders(): Promise<unknown>;
-  saveClineHeaders(overrides: Record<string, string>): Promise<unknown>;
-  getCors(): Promise<unknown>;
-  saveCors(enabled: boolean): Promise<unknown>;
-  getPrompt(): Promise<unknown>;
-  savePrompt(payload: PromptPatch): Promise<unknown>;
-  getStorage(): Promise<unknown>;
-  getCaptchaSetting(): Promise<CaptchaSetting | null | undefined>;
-  saveCaptchaSetting(
-    patch: CaptchaPatch,
-  ): Promise<CaptchaSetting | null | undefined>;
-  saveCaptchaSetting(
-    patch: CaptchaPatch,
-  ): Promise<CaptchaSetting | null | undefined>;
-  getPanelAccount(): Promise<PanelAccount | null | undefined>;
+  getMasking(): Promise<unknown>
+  saveMasking(patch: MaskingPatch): Promise<unknown>
+  getThinkStrip(): Promise<unknown>
+  saveThinkStrip(enabled: boolean): Promise<unknown>
+  getProviderOptions(): Promise<unknown>
+  saveProviderOption(providerId: string, key: string, value: boolean | null): Promise<unknown>
+  getWebToolEmulation?(): Promise<unknown>
+  saveWebToolEmulation?(enabled: boolean): Promise<unknown>
+  getDeveloperRoleCompat(): Promise<unknown>
+  saveDeveloperRoleCompat(enabled: boolean): Promise<unknown>
+  getReasoningCollapse(): Promise<unknown>
+  saveReasoningCollapse(enabled: boolean): Promise<unknown>
+  getClineHeaders(): Promise<unknown>
+  saveClineHeaders(overrides: Record<string, string>): Promise<unknown>
+  getCors(): Promise<unknown>
+  saveCors(enabled: boolean): Promise<unknown>
+  getPrompt(): Promise<unknown>
+  savePrompt(payload: PromptPatch): Promise<unknown>
+  getStorage(): Promise<unknown>
+  getCaptchaSetting(): Promise<CaptchaSetting | null | undefined>
+  saveCaptchaSetting(patch: CaptchaPatch): Promise<CaptchaSetting | null | undefined>
+  /** 面板账户信息（设置页「账户」分类）；未注册时 registered=false */
+  getPanelAccount(): Promise<PanelAccount | null | undefined>
   /** 改密码：要求旧密码；成功后后端撤销其他会话链，本会话保留 */
   changePanelPassword(
     oldPassword: string,
