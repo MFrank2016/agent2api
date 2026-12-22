@@ -936,7 +936,7 @@ async fn attempt_queue(
         }
         let mut target = match super::account_admission::select(
             service, provider_ids, &cooldown_keys, &tried_ids, ctx.pinned_account,
-            &conv_key, &ctx.routing, connections, ctx.telemetry,
+            &conv_key, &ctx.routing, None, connections, ctx.telemetry,
         ).await {
             Ok(target) => target,
             Err(error) => {

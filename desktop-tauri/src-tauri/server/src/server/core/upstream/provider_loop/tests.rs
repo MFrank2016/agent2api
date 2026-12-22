@@ -1372,7 +1372,7 @@ async fn the_last_resort_selector_skips_hard_resting_accounts() {
     let providers = [PROVIDER];
     let routing = crate::server::core::upstream::route_context::RequestRouting::capture("m-rest", &service.store);
     let rotate::SelectOutcome::Target(target) =
-        rotate::select_target_account(&service, &providers, &keys, &[], None, "", &routing)
+        rotate::select_target_account(&service, &providers, &keys, &[], None, "", &routing, None)
             .await
             .expect("兜底应当能选出未被硬休息的账号")
     else { panic!("兜底选择器应给出目标账号") };
@@ -1391,6 +1391,7 @@ async fn the_last_resort_selector_skips_hard_resting_accounts() {
         Some(&rested),
         "",
         &routing,
+        None,
     )
     .await
     .expect("钉住的账号应当照常被选中")

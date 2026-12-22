@@ -430,6 +430,7 @@ export type SettingsSnapshot = {
     username: string;
     /** 改密码弹窗（非空 = 开着；busy 时按钮转圈，error 非空显示红字） */
     password: { busy: boolean; error: string } | null;
+    usernameDialog: { busy: boolean; error: string } | null;
   };
   /**
    * models.dev 模型元数据（能力位与逐模型思考档位）。
@@ -618,6 +619,7 @@ const INITIAL: SettingsSnapshot = {
     registered: false,
     username: "",
     password: null,
+    usernameDialog: null,
   },
   modelsDev: {
     status: "loading",
@@ -3083,6 +3085,7 @@ async function loadAccount(): Promise<void> {
         registered: state?.registered === true,
         username: typeof state?.username === "string" ? state.username : "",
         password: snapshot.account.password,
+        usernameDialog: snapshot.account.usernameDialog,
       },
     });
   } catch (error) {
@@ -3158,6 +3161,102 @@ export async function submitPasswordChange(
       account: {
         ...snapshot.account,
         password: { busy: false, error: errorMessage(error) },
+      },
+    });
+  }
+}
+
+export function openUsernameDialog(): void {
+  if (!snapshot.account.registered) return;
+  publish({
+    account: {
+      ...snapshot.account,
+      usernameDialog: { busy: false, error: "" },
+    },
+  });
+}
+
+export function closeUsernameDialog(): void {
+  if (snapshot.account.usernameDialog?.busy) return;
+  publish({ account: { ...snapshot.account, usernameDialog: null } });
+}
+
+export async function submitUsernameChange(
+  currentPassword: string,
+  newUsername: string,
+): Promise<void> {
+  const current = snapshot.account.usernameDialog;
+  if (!current || current.busy) return;
+  const trimmed = newUsername.trim();
+  if (!currentPassword) {
+    publish({
+      account: {
+        ...snapshot.account,
+        usernameDialog: { busy: false, error: t("请输入当前密码") },
+      },
+    });
+    return;
+  }
+  if (!trimmed || trimmed.length > 64) {
+    publish({
+      account: {
+        ...snapshot.account,
+        usernameDialog: {
+          busy: false,
+          error: t("请填写管理员账号（1-64 字符）"),
+        },
+      },
+    });
+    return;
+  }
+  if (trimmed === snapshot.account.username) {
+    publish({
+      account: {
+        ...snapshot.account,
+        usernameDialog: { busy: false, error: t("新账号不能与当前账号相同") },
+      },
+    });
+    return;
+  }
+  const api = shared().workbuddyDesktop;
+  if (!api?.changePanelUsername) {
+    publish({
+      account: {
+        ...snapshot.account,
+        usernameDialog: {
+          busy: false,
+          error: t("当前版本服务端暂不支持修改管理员账号"),
+        },
+      },
+    });
+    return;
+  }
+  publish({
+    account: { ...snapshot.account, usernameDialog: { busy: true, error: "" } },
+  });
+  try {
+    const res = await api.changePanelUsername(currentPassword, trimmed);
+    const updatedName =
+      typeof res?.username === "string" && res.username
+        ? res.username
+        : trimmed;
+    publish({
+      account: {
+        ...snapshot.account,
+        username: updatedName,
+        usernameDialog: null,
+      },
+    });
+    toast(
+      t("✅ 管理员账号已修改为「{name}」，其他设备的登录已失效", {
+        name: updatedName,
+      }),
+    );
+  } catch (error) {
+    publish({
+      account: {
+        ...snapshot.account,
+        usernameDialog: { busy: false, error: errorMessage(error) },
       },
     });
   }

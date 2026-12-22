@@ -196,6 +196,7 @@ import {
 } from "./settings-search";
 import { t } from "../i18n";
 import { Alert } from "@ui";
+import { UsernameDialog } from "./settings/settings-dialogs";
 
 /**
  * Agent2API · 设置页（React 岛）。
@@ -2967,6 +2968,10 @@ function SettingsPage() {
       {/* 恢复进度弹窗：**不可关闭**，直到恢复收口（见该文件的说明） */}
       <DbRestoreDialog />
       <PasswordDialog password={snap.account.password} />
+      <UsernameDialog
+        currentUsername={snap.account.username}
+        dialog={snap.account.usernameDialog}
+      />
       <NetworkAccessDialog
         confirm={snap.lanConfirm}
         register={snap.lanRegister}
